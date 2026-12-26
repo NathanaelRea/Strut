@@ -5,7 +5,7 @@ For a direct-Tcl parity case that reads ground motions, every pinned motion
 file the case can see is replaced by a seeded synthetic record from
 ``synthetic_ground_motion.py`` (same file name, format, dt and length; PGA is
 the real record's PGA times ``--pga-scale``). ``--model`` picks the generator:
-``clough-penzien`` (stationary spectrum, the default) or ``rdk2008``
+``clough-penzien`` (stationary spectrum, the default), ``continuous`` (seeded harmonics), or ``rdk2008``
 (Rezaeian & Der Kiureghian, time-varying spectrum). For ``rdk2008`` each
 motion's six physical parameters are drawn from the Rezaeian & Der Kiureghian
 (2010) predictive model for the ``--fault/--magnitude/--rrup/--vs30``
@@ -698,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.model == "rdk2008":
         if overrides:
             raise SystemExit(
-                "--site-freq-hz/--site-damping/--envelope apply to clough-penzien only"
+                "--site-freq-hz/--site-damping/--envelope apply to clough-penzien and continuous only"
             )
         scenario.validate()
         for note in scenario.outside_data_range():

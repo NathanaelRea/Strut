@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Seeded synthetic ground motions in the file formats the OpenSees examples read.
 
-Two models are available (``--model`` / ``MotionParams.model``):
+Three models are available (``--model`` / ``MotionParams.model``):
 
 ``clough-penzien`` (the default) is filtered white noise with a fixed spectrum
-times an envelope. It stays the default so existing seeds keep producing the
-same bytes. It is also faster, and tests and fixtures that only need a valid
-record get one cheaply.
+times a deterministic envelope.
+
+``continuous`` samples a seeded sum of harmonics for time-step refinement.
+Keep duration fixed when changing dt.
 
 ``rdk2008`` is the site-based model of Rezaeian & Der Kiureghian (2008),
 "A stochastic ground motion model with separable temporal and spectral
@@ -54,8 +55,8 @@ envelope, baseline corrected and scaled to a target PGA:
 
 Both Clough-Penzien filters are integrated with the exact zero-order-hold
 discretization of their state-space form, so the spectrum does not depend on
-``dt`` beyond sampling. Everything uses the stdlib; for either model the same
-parameters and seed give byte-identical files.
+``dt`` beyond sampling. Mojo evaluates the time histories. Python prepares
+the parameters, seeded random stream and file formats.
 
 Writers match the layout of the pinned real records that the examples and
 Strut's converter parse:
@@ -71,23 +72,25 @@ Strut's converter parse:
 from __future__ import annotations
 
 import argparse
-import cmath
+import ctypes
+import functools
 import math
 import random
 import re
+import subprocess
 import sys
+from array import array
 from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from itertools import accumulate, pairwise, repeat
-from operator import add, mul
+from itertools import pairwise
 from pathlib import Path
 from statistics import NormalDist
 
 G_CM_PER_S2 = 980.665
 
 FORMATS = ("at2", "dt2", "acc", "tcl")
-MODELS = ("clough-penzien", "rdk2008")
+MODELS = ("clough-penzien", "rdk2008", "continuous")
 DEFAULT_MODEL = "clough-penzien"
 DEFAULT_PGA = 0.3
 ENVELOPES = ("saragoni-hart", "trapezoidal")
@@ -111,11 +114,13 @@ class MotionParams:
       ``trap_*`` and ``end_taper_frac`` fields. The defaults are a firm-soil
       site: Kanai-Tajimi 2.5 Hz / 0.6 and a Clough-Penzien high-pass at a
       tenth of the site frequency.
+    - ``"continuous"``: uses the same site and envelope settings as the default.
+      PGA and baseline are calibrated once on an independent reference grid.
     - ``"rdk2008"``: the Rezaeian & Der Kiureghian (2008) model with the
       physical parameters in ``rdk`` (required); the record is in g.
 
     ``pga`` is in the units the record is written in (g for PEER ``.AT2``);
-    the record is scaled so ``max |a| == pga``. ``rdk2008`` also accepts
+    except for continuous, the record is scaled so ``max |a| == pga``. ``rdk2008`` also accepts
     ``pga=None``, which keeps the amplitude implied by the requested Arias
     intensity.
     """
@@ -168,6 +173,8 @@ class MotionParams:
                 f"site_freq_hz {self.site_freq_hz} is above the Nyquist frequency "
                 f"{0.5 / self.dt} for dt={self.dt}"
             )
+        if self.model == "continuous" and 4 * self.site_freq_hz >= 0.5 / self.dt:
+            raise ValueError("continuous requires Nyquist above 4 * site_freq_hz")
         hp_freq, hp_damping = self.resolved_high_pass()
         if not (0.0 < hp_freq < self.site_freq_hz and hp_damping > 0.0):
             raise ValueError(
@@ -269,37 +276,12 @@ def _clough_penzien_discrete(
 
 def envelope_values(params: MotionParams) -> list[float]:
     """The deterministic amplitude envelope at each sample time."""
-    duration = params.duration
-    times = [k * params.dt for k in range(params.npts)]
-    if params.envelope == "saragoni-hart":
-        eps = params.sh_eps
-        eta = params.sh_eta
-        t_eta = params.sh_t_eta if params.sh_t_eta is not None else duration
-        b = -eps * math.log(eta) / (1.0 + eps * (math.log(eps) - 1.0))
-        c = b / eps
-        a = (math.e / eps) ** b
-        values = [
-            0.0 if t <= 0.0 else a * (t / t_eta) ** b * math.exp(-c * t / t_eta)
-            for t in times
-        ]
-    else:
-        rise = params.trap_rise_frac * duration
-        decay_start = params.trap_decay_start_frac * duration
-        values = []
-        for t in times:
-            if t < rise:
-                values.append(t / rise)
-            elif t <= decay_start:
-                values.append(1.0)
-            else:
-                values.append(max(0.0, (duration - t) / (duration - decay_start)))
-    taper = params.end_taper_frac * duration
-    if taper > 0.0:
-        taper_start = duration - taper
-        for k, t in enumerate(times):
-            if t > taper_start:
-                values[k] *= 0.5 * (1.0 + math.cos(math.pi * (t - taper_start) / taper))
-    return values
+    params.validate()
+    out = (ctypes.c_double * params.npts)()
+    _motion_library().envelope_v1(
+        _envelope_config(params, params.duration), out, params.npts, params.dt
+    )
+    return out[:]
 
 
 def integrate(values: Sequence[float], dt: float) -> tuple[list[float], list[float]]:
@@ -312,58 +294,164 @@ def integrate(values: Sequence[float], dt: float) -> tuple[list[float], list[flo
     return vel, disp
 
 
-def _final_vel_disp(values: Sequence[float], dt: float) -> tuple[float, float]:
-    vel, disp = integrate(values, dt)
-    return vel[-1], disp[-1]
+KERNEL_SOURCE = (
+    Path(__file__).resolve().parents[1] / "src/mojo/ground_motion/kernels.mojo"
+)
 
 
-def baseline_correct(values: Sequence[float], dt: float) -> list[float]:
-    """Remove ``p0 h(t) + p1 h(t) t/T`` with ``h = sin^2(pi t/T)`` so the final
-    trapezoid-integrated velocity and displacement are zero."""
-    n = len(values)
-    span = (n - 1) * dt
-    shapes = []
-    for power in (0, 1):
-        shape = []
-        for k in range(n):
-            t = k * dt
-            s = math.sin(math.pi * t / span)
-            shape.append(s * s * (t / span) ** power)
-        shapes.append(shape)
-    v_a, d_a = _final_vel_disp(values, dt)
-    v_0, d_0 = _final_vel_disp(shapes[0], dt)
-    v_1, d_1 = _final_vel_disp(shapes[1], dt)
-    det = v_0 * d_1 - v_1 * d_0
-    p0 = (v_a * d_1 - v_1 * d_a) / det
-    p1 = (v_0 * d_a - v_a * d_0) / det
-    return [values[k] - p0 * shapes[0][k] - p1 * shapes[1][k] for k in range(n)]
+@functools.cache
+def _motion_library():
+    builder = Path(__file__).with_name("build_ground_motion.py")
+    path = subprocess.check_output([sys.executable, str(builder)], text=True).strip()
+    lib = ctypes.CDLL(str(path))
+    data = ctypes.POINTER(ctypes.c_double)
+    size, real = ctypes.c_ssize_t, ctypes.c_double
+    lib.continuous_v1.argtypes = [data] * 3 + [size, real, real, real]
+    lib.clough_penzien_v1.argtypes = [data] * 4 + [size, size, real, real]
+    lib.rdk2008_v1.argtypes = [data] * 4 + [size, real, real]
+    lib.envelope_v1.argtypes = [data, data, size, real]
+    lib.rdk_high_pass_v1.argtypes = [data, size, real, real, real]
+    lib.rdk_unit_v1.argtypes = [data] * 4 + [size, real]
+    for kernel in (
+        lib.continuous_v1,
+        lib.clough_penzien_v1,
+        lib.rdk2008_v1,
+        lib.envelope_v1,
+        lib.rdk_high_pass_v1,
+        lib.rdk_unit_v1,
+    ):
+        kernel.restype = None
+    return lib
+
+
+def _uniform_noise(rng: random.Random, count: int):
+    # Box-Muller in Mojo consumes two uniforms per pair of Gaussian samples.
+    draw = rng.random
+    size = count + count % 2
+    values = array("d", [draw() for _ in range(size)])
+    return (ctypes.c_double * size).from_buffer(values)
+
+
+def _envelope_config(params, duration):
+    if params.envelope == "saragoni-hart":
+        eps = params.sh_eps
+        b = -eps * math.log(params.sh_eta) / (1.0 + eps * (math.log(eps) - 1.0))
+        envelope = (params.sh_t_eta or duration, (math.e / eps) ** b, b, b / eps)
+    else:
+        envelope = (
+            0,
+            params.trap_rise_frac * duration,
+            params.trap_decay_start_frac * duration,
+            0,
+        )
+    # Layout shared with ground_motion/kernels.mojo. The final three
+    # slots receive the two baseline coefficients and acceleration scale.
+    return (ctypes.c_double * 9)(duration, *envelope, params.end_taper_frac * duration)
+
+
+class _NativeMotion:
+    def __init__(self, params, duration, terms, n):
+        self.kernel = _motion_library().continuous_v1
+        self.terms = (ctypes.c_double * 192)(*(x for row in zip(*terms) for x in row))
+        self.config = _envelope_config(params, duration)
+        scratch = (ctypes.c_double * (n + 1))()
+        self.kernel(
+            self.terms, self.config, scratch, n + 1, 0, duration / n, params.pga
+        )
+
+    def sample(self, n, start, dt):
+        out = (ctypes.c_double * n)()
+        self.kernel(self.terms, self.config, out, n, start, dt, 0)
+        return out[:]
+
+
+class ContinuousGroundMotion:
+    """Callable acceleration in g, zero outside [0, duration] (seconds).
+
+    Construct with seed and duration for arbitrary queries, or use
+    from_params for custom site, envelope and PGA settings.
+    """
+
+    def __init__(
+        self,
+        seed: int,
+        duration: float = 40.0,
+        pga: float = DEFAULT_PGA,
+    ):
+        self._initialize(MotionParams(seed=seed, model="continuous", pga=pga), duration)
+
+    @classmethod
+    def from_params(cls, params: MotionParams) -> ContinuousGroundMotion:
+        if params.model != "continuous":
+            raise ValueError("expected model='continuous'")
+        motion = cls.__new__(cls)
+        motion._initialize(params, params.duration)
+        return motion
+
+    def _initialize(self, params: MotionParams, duration: float) -> None:
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("duration must be finite and positive")
+        params.validate()
+        self.duration = duration
+        rng = random.Random(params.seed)
+        hp, damping = params.resolved_high_pass()
+        cutoff = 4 * params.site_freq_hz
+        self._cutoff = cutoff
+        # Stratify frequencies to avoid a periodically repeating waveform.
+        # Weight each by the magnitude of the two Clough-Penzien filters.
+        terms = []
+        for k in range(64):
+            f = cutoff * (k + rng.random()) / 64
+            r, q = f / params.site_freq_hz, f / hp
+            loss = 2 * params.site_damping * r
+            gain = math.hypot(1, loss) / math.hypot(1 - r * r, loss)
+            gain *= q * q / math.hypot(1 - q * q, 2 * damping * q)
+            terms.append((math.tau * f, math.tau * rng.random(), gain))
+
+        # Fit once at 64 samples per shortest carrier cycle. Re-fitting on
+        # the output grid would change acceleration at shared timestamps.
+        n = max(1024, math.ceil(duration * cutoff * 64))
+        self._native = _NativeMotion(params, duration, terms, n)
+
+    def sample(self, dt: float) -> list[float]:
+        """Sample the full duration, including both endpoints."""
+        if not math.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
+        if self._cutoff >= 0.5 / dt:
+            raise ValueError("continuous requires Nyquist above 4 * site_freq_hz")
+        intervals = round(self.duration / dt)
+        if not math.isclose(intervals * dt, self.duration, rel_tol=1e-12):
+            raise ValueError("duration must be a multiple of dt")
+        return self._native.sample(intervals + 1, 0, dt)
+
+    def __call__(self, t: float) -> float:
+        if t <= 0 or t > self.duration:
+            return 0.0
+        return self._native.sample(1, t, 0)[0]
 
 
 def _generate_clough_penzien(params: MotionParams) -> list[float]:
     ad, bd, c_row = _clough_penzien_discrete(params)
-    rng = random.Random(params.seed)
-    # Unit-PSD white noise sampled at dt; the final PGA scaling sets the level.
-    noise_scale = 1.0 / math.sqrt(params.dt)
     hp_freq, hp_damping = params.resolved_high_pass()
     slowest_decay = min(
         params.site_damping * params.site_freq_hz, hp_damping * hp_freq
     ) * (2.0 * math.pi)
     # Run the filters long enough before t=0 that the output is stationary.
     warmup = math.ceil(10.0 / (slowest_decay * params.dt))
-    state = [0.0, 0.0, 0.0, 0.0]
-    stationary = []
-    for k in range(warmup + params.npts):
-        w = rng.gauss(0.0, 1.0) * noise_scale
-        state = [
-            sum(ad[i][j] * state[j] for j in range(4)) + bd[i] * w for i in range(4)
-        ]
-        if k >= warmup:
-            stationary.append(sum(c_row[j] * state[j] for j in range(4)))
-    shaped = [s * e for s, e in zip(stationary, envelope_values(params))]
-    corrected = baseline_correct(shaped, params.dt)
-    peak = max(abs(v) for v in corrected)
-    scale = params.pga / peak
-    return [v * scale for v in corrected]
+    columns = [x for column in zip(*ad) for x in column]
+    coeff = (ctypes.c_double * 24)(*columns, *bd, *c_row)
+    out = (ctypes.c_double * params.npts)()
+    _motion_library().clough_penzien_v1(
+        coeff,
+        _envelope_config(params, params.duration),
+        _uniform_noise(random.Random(params.seed), warmup + params.npts),
+        out,
+        params.npts,
+        warmup,
+        params.dt,
+        params.pga,
+    )
+    return out[:]
 
 
 # --------------------------------------------------------------------------- #
@@ -675,25 +763,11 @@ def rdk_high_pass(
     displacement are then exactly the oscillator's ``z'`` and ``z``, which the
     critical damping brings back to zero once the input has died out.
     """
-    omega_c = 2.0 * math.pi * corner_freq_hz
-    two_wc = 2.0 * omega_c
-    wc2 = omega_c * omega_c
-    lead = 1.0 + omega_c * dt + 0.25 * wc2 * dt * dt
-    half_dt = 0.5 * dt
-    quarter_dt2 = 0.25 * dt * dt
-    out = [0.0] * len(values)
-    z = zd = 0.0
-    zdd = values[0] if values else 0.0
-    if values:
-        out[0] = zdd
-    for k in range(1, len(values)):
-        v_pred = zd + half_dt * zdd
-        d_pred = z + dt * zd + quarter_dt2 * zdd
-        zdd = (values[k] - two_wc * v_pred - wc2 * d_pred) / lead
-        zd = v_pred + half_dt * zdd
-        z = d_pred + quarter_dt2 * zdd
-        out[k] = zdd
-    return out
+    out = (ctypes.c_double * len(values))(*values)
+    _motion_library().rdk_high_pass_v1(
+        out, len(values), dt, math.tau * corner_freq_hz, 0
+    )
+    return out[:]
 
 
 def rdk_unit_process(
@@ -711,31 +785,37 @@ def rdk_unit_process(
     Each pulse keeps the filter frequency and damping of its own time ``t_i``,
     which is what makes the frequency content drift.
     """
-    zeta = rdk.zeta_f
-    root = math.sqrt(1.0 - zeta * zeta)
-    num = [0.0] * npts
-    den = [0.0] * npts
-    cutoff_log = -math.log(_RDK_IRF_CUTOFF)
-    for i in range(1, npts):
-        u = rng.gauss(0.0, 1.0)
-        remaining = npts - 1 - i
-        if remaining <= 0:
-            continue
-        omega = rdk_filter_frequency(rdk, modulation, i * dt)
-        decay = zeta * omega
-        length = min(remaining, math.ceil(cutoff_log / (decay * dt)) + 1)
-        step = cmath.exp(complex(-decay * dt, omega * root * dt))
-        scale = omega / root
-        # h at t_{i+m}, m = 1..length: scale * Im(step^m).
-        h = [
-            scale * w.imag
-            for w in accumulate(repeat(step, length - 1), mul, initial=step)
-        ]
-        lo = i + 1
-        hi = lo + length
-        num[lo:hi] = map(add, num[lo:hi], map(mul, h, repeat(u)))
-        den[lo:hi] = map(add, den[lo:hi], map(mul, h, h))
-    return [n / math.sqrt(d) if d > 0.0 else 0.0 for n, d in zip(num, den)]
+    rdk.validate()
+    if dt <= 0 or npts < 1:
+        raise ValueError("dt and npts must be positive")
+    buffer = ctypes.c_double * npts
+    out = buffer()
+    _motion_library().rdk_unit_v1(
+        _rdk_config(rdk, modulation),
+        _uniform_noise(rng, npts - 1),
+        out,
+        buffer(),
+        npts,
+        dt,
+    )
+    return out[:]
+
+
+def _rdk_config(rdk: RDKParams, modulation: GammaModulation):
+    return (ctypes.c_double * 12)(
+        rdk.zeta_f,
+        modulation.arias_time(_RDK_P01),
+        modulation.arias_time(_RDK_P99),
+        rdk.f_mid_hz,
+        rdk.f_rate_hz_per_s,
+        rdk.t_mid,
+        rdk.min_filter_freq_hz,
+        -math.log(_RDK_IRF_CUTOFF),
+        modulation.alpha1,
+        modulation.alpha2 - 1,
+        modulation.alpha3,
+        math.tau * rdk.corner_freq_hz,
+    )
 
 
 def _validate_rdk_sampling(
@@ -765,15 +845,20 @@ def _generate_rdk2008(params: MotionParams) -> list[float]:
     rdk = params.resolved_rdk()
     modulation = gamma_modulation(rdk.arias_intensity, rdk.d5_95, rdk.t_mid)
     _validate_rdk_sampling(params, rdk, modulation)
-    rng = random.Random(params.seed)
-    unit = rdk_unit_process(rdk, modulation, params.dt, params.npts, rng)
-    modulated = [modulation(k * params.dt) * y for k, y in enumerate(unit)]
-    acc = rdk_high_pass(modulated, params.dt, rdk.corner_freq_hz)
-    if params.pga is None:
-        return acc
-    peak = max(abs(v) for v in acc)
-    scale = params.pga / peak
-    return [v * scale for v in acc]
+    buffer = ctypes.c_double * params.npts
+    out = buffer()
+    _motion_library().rdk2008_v1(
+        _rdk_config(rdk, modulation),
+        _uniform_noise(random.Random(params.seed), params.npts - 1),
+        out,
+        buffer(),
+        params.npts,
+        params.dt,
+        params.pga or 0.0,
+    )
+    if params.pga is not None and not any(out):
+        raise ZeroDivisionError("cannot scale a zero RDK record")
+    return out[:]
 
 
 def rdk_default_duration(rdk: RDKParams) -> float:
@@ -1148,6 +1233,9 @@ def generate_acceleration(params: MotionParams) -> list[float]:
     params.validate()
     if params.model == "rdk2008":
         return _generate_rdk2008(params)
+    if params.model == "continuous":
+        motion = ContinuousGroundMotion.from_params(params)
+        return motion.sample(params.dt)
     return _generate_clough_penzien(params)
 
 
@@ -1217,6 +1305,13 @@ def peer_header(params: MotionParams, quantity: str) -> list[str]:
                 f" FC {rdk.corner_freq_hz:.3f} HZ, {scaling}"
             ),
             f"{kind}. HIGH-PASS FILTERED (CRITICALLY DAMPED OSCILLATOR)",
+            f"NPTS={params.npts:6d}, DT= {_peer_dt_text(params.dt)} SEC",
+        ]
+    if params.model == "continuous":
+        return [
+            "SYNTHETIC CONTINUOUS HARMONIC MOTION (STRUT).",
+            f"SEED {params.seed}, REFERENCE PGA {params.pga:.4f} G, SITE {params.site_freq_hz:g} HZ, ENVELOPE {params.envelope.upper()}",
+            f"{kind}. BASELINE CORRECTED ON REFERENCE GRID",
             f"NPTS={params.npts:6d}, DT= {_peer_dt_text(params.dt)} SEC",
         ]
     hp_freq, hp_damping = params.resolved_high_pass()
@@ -1347,16 +1442,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--npts",
         type=int,
-        help=f"default {MotionParams.npts} (clough-penzien) or rdk_default_duration (rdk2008)",
+        help=f"default {MotionParams.npts} (clough-penzien or continuous) or rdk_default_duration (rdk2008)",
     )
     parser.add_argument("--duration", type=float, help="sets npts = duration/dt + 1")
     parser.add_argument(
         "--pga",
         type=float,
-        help=f"scale to this PGA; default {DEFAULT_PGA} for clough-penzien, "
+        help=f"scale to this PGA; default {DEFAULT_PGA} for clough-penzien and continuous, "
         "unscaled (Arias intensity as requested) for rdk2008",
     )
-    cp = parser.add_argument_group("clough-penzien")
+    cp = parser.add_argument_group("clough-penzien and continuous")
     cp.add_argument("--site-freq-hz", type=float, default=MotionParams.site_freq_hz)
     cp.add_argument("--site-damping", type=float, default=MotionParams.site_damping)
     cp.add_argument("--hp-freq-hz", type=float)
@@ -1429,6 +1524,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     rdk = _rdk_from_args(args) if args.model == "rdk2008" else None
     if args.duration is not None:
         npts = round(args.duration / args.dt) + 1
+        if args.model == "continuous" and not math.isclose(
+            (npts - 1) * args.dt, args.duration, rel_tol=1e-12
+        ):
+            raise SystemExit("continuous needs --duration to be a multiple of --dt")
     elif args.npts is not None:
         npts = args.npts
     elif rdk is not None:
