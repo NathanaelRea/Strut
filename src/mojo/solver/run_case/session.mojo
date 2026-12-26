@@ -2592,7 +2592,7 @@ struct SessionProgress(Movable):
                     model.mpc_dof_pool,
                     model.mpc_coeff_pool,
                     external,
-                    shell_cache.frame_masses,
+                    shell_cache,
                     frame_excitation_scale=1.0,
                 )
             var force_beam_column2d_scratch = ForceBeamColumn2dScratch()

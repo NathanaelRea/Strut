@@ -408,7 +408,7 @@ def _static_displacement_control_residual(
             has_transformation_mpc,
             mpc_coeff_pool,
             active,
-            assembly_state.shell_cache.frame_masses,
+            assembly_state.shell_cache,
         )
         for i in range(free_count):
             residual_aug[i] = active[free[i]] - F_int[free[i]]
@@ -3072,7 +3072,7 @@ def run_static_nonlinear_displacement_control(
                                 has_transformation_mpc,
                                 mpc_coeff_pool,
                                 excitation_load,
-                                shell_cache.frame_masses,
+                                shell_cache,
                             )
                             for i in range(free_count):
                                 F_const_free[i] = excitation_load[free[i]]
@@ -3379,7 +3379,7 @@ def run_static_nonlinear_displacement_control(
                                             has_transformation_mpc,
                                             mpc_coeff_pool,
                                             excitation_load,
-                                            shell_cache.frame_masses,
+                                            shell_cache,
                                         )
                                         for i in range(free_count):
                                             aug_load_column_free[i] = (
@@ -4080,7 +4080,7 @@ def run_static_nonlinear_displacement_control(
                     has_transformation_mpc,
                     mpc_coeff_pool,
                     F_step,
-                    shell_cache.frame_masses,
+                    shell_cache,
                 )
             else:
                 loads.reference_nodal[False](final_load_scale, F_step)
