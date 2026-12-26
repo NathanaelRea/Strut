@@ -43,7 +43,7 @@ LOCK_FILE = REPO_ROOT / "scripts" / "opensees" / "opensees-linux-64.lock"
 # Spec that `lock` resolves. Edit here, then run `setup_opensees.py lock`.
 # Keep the OpenSees source in the reference-data lock on the binary release tag.
 CONDA_CHANNEL = "conda-forge"
-CONDA_SPECS = ("opensees=3.8.0", "python=3.12")
+CONDA_SPECS = ("opensees=3.8.0", "python=3.12", "arpack=3.9.1=nompi_*")
 
 MICROMAMBA_VERSION = "2.10.0-0"
 MICROMAMBA_URL = (

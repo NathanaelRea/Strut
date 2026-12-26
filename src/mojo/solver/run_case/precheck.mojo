@@ -284,7 +284,10 @@ def _precheck_time_series_entry(doc: JsonDocument, ts_index: Int) raises:
     var typ = _json_string_key(doc, ts_index, "type", "")
     if typ == "PathFile":
         typ = "Path"
-    if typ not in ["Constant", "Linear", "Path"] and waveform_tag(typ) == TimeSeriesTypeTag.Unknown:
+    if (
+        typ not in ["Constant", "Linear", "Path", "ContinuousMotion"]
+        and waveform_tag(typ) == TimeSeriesTypeTag.Unknown
+    ):
         _precheck_abort("unsupported time_series type: " + typ)
 
 

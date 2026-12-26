@@ -14,8 +14,9 @@ import run_case
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux dynamic linker only")
 @pytest.mark.parametrize("with_superlu", [False, True])
+@pytest.mark.parametrize("with_arpack", [False, True])
 def test_strut_parity_env_prepends_reference_openblas(
-    tmp_path, monkeypatch, with_superlu
+    tmp_path, monkeypatch, with_superlu, with_arpack
 ):
     from setup_superlu import library_dir
 
@@ -28,6 +29,9 @@ def test_strut_parity_env_prepends_reference_openblas(
     openblas = binary.parent.parent / "lib" / "libopenblas.so.0"
     openblas.parent.mkdir(parents=True)
     openblas.touch()
+    arpack = openblas.with_name("libarpack.so.2")
+    if with_arpack:
+        arpack.touch()
     env = {"LD_LIBRARY_PATH": "/system-libs"}
     with ExitStack() as cleanup:
         strut_env = run_case._strut_parity_env(REPO_ROOT, tmp_path, env, cleanup)
@@ -37,9 +41,12 @@ def test_strut_parity_env_prepends_reference_openblas(
         assert extra == ([str(library_dir())] if with_superlu else [])
         shim = Path(shim_path)
         assert tail == env["LD_LIBRARY_PATH"] == "/system-libs"
-        assert {link.name: link.readlink() for link in shim.iterdir()} == dict.fromkeys(
+        expected = dict.fromkeys(
             ("libopenblas.so.0", "libblas.so.3", "liblapack.so.3"), openblas
         )
+        if with_arpack:
+            expected[arpack.name] = arpack
+        assert {link.name: link.readlink() for link in shim.iterdir()} == expected
     assert not shim.exists()
 
 
@@ -560,3 +567,31 @@ def test_inline_series_arguments_get_tagged_paths_for_3_8():
     )
     assert tcl.eval("lrange [lindex $patterns 0] 0 2") == "Plain 10 1000000001"
     assert tcl.eval("lrange [lindex $patterns 1] 0 3") == "UniformExcitation 2 1 -accel"
+
+
+def test_synthetic_sweep_logs_without_masking_opensees_prefix(tmp_path):
+    from sweep_synthetic_parity import sweep_environment
+
+    binary = tmp_path / "prefix/bin/OpenSees"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\necho stdout\necho stderr >&2\n")
+    binary.chmod(0o755)
+    case = tmp_path / "bundle/example/model.tcl"
+    case.parent.mkdir(parents=True)
+    case.touch()
+    env, log = sweep_environment(tmp_path, binary)
+    # run_case discovers OpenBLAS relative to OPENSEES_BIN.
+    assert Path(env["OPENSEES_BIN"]) == binary.resolve()
+    subprocess.run(
+        [
+            "bash",
+            str(REPO_ROOT / "scripts/run_opensees.sh"),
+            "--script",
+            str(case),
+            "--output",
+            str(tmp_path / "reference"),
+        ],
+        env=env,
+        check=True,
+    )
+    assert log.read_text().splitlines() == ["stdout", "stderr"]

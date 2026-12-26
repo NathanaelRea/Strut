@@ -1,26 +1,10 @@
 """CPU kernels for synthetic ground motions, independent of the solver."""
-from std.math import sin, cos, exp, pow, sqrt, ceil, log
+from ground_motion import Wave, PI, envelope
+from std.ffi import external_call
+from std.collections import Array
+from std.math import isnan, isinf, sin, cos, exp, pow, sqrt, ceil, log
 
 comptime Data = Pointer[Float64, MutUntrackedOrigin]
-comptime Wave = SIMD[DType.float64, 64]
-comptime PI = 3.141592653589793
-
-
-def envelope(t: Float64, p: Data) -> Float64:
-    var duration = p[unsafe_offset=0]
-    var v: Float64 = 1
-    if p[unsafe_offset=1] > 0:
-        var ratio = t / p[unsafe_offset=1]
-        v = p[unsafe_offset=2] * pow(ratio, p[unsafe_offset=3]) * exp(-p[unsafe_offset=4] * ratio)
-    elif t < p[unsafe_offset=2]:
-        v = t / p[unsafe_offset=2]
-    elif t > p[unsafe_offset=3]:
-        v = (duration - t) / (duration - p[unsafe_offset=3])
-    var taper = p[unsafe_offset=5]
-    var start = duration - taper
-    if t > start and taper > 0:
-        v *= 0.5 * (1 + cos(PI * (t - start) / taper))
-    return v
 
 
 # Trapezoid integration with initial acceleration, velocity and displacement zero.
@@ -255,3 +239,72 @@ def rdk_high_pass_v1(output: Data, n: Int, dt: Float64, wc: Float64, target: Flo
         var factor = target / peak
         for k in range(n):
             output[unsafe_offset=k] *= factor
+
+
+@export
+def integrate_v1(values: Data, velocity: Data, displacement: Data, n: Int, dt: Float64) abi("C"):
+    if n == 0:
+        return
+    var state = Integral(values[unsafe_offset=0], 0, 0)
+    velocity[unsafe_offset=0] = 0
+    displacement[unsafe_offset=0] = 0
+    for i in range(1, n):
+        state.step(values[unsafe_offset=i], dt)
+        velocity[unsafe_offset=i] = state.v
+        displacement[unsafe_offset=i] = state.d
+
+
+# Five E15.7 or 0-prefixed E15.6 fields per line. strfromd supplies the
+# rounded significand, including carries that change the decimal exponent.
+@export
+def format_motion_v1(
+    values: Data, n: Int, tcl: Int, output: Pointer[UInt8, MutUntrackedOrigin], capacity: Int
+) abi("C") -> Int:
+    var spec = "%.5e" if tcl != 0 else "%.6e"
+    var digits = 6 if tcl != 0 else 7
+    var tmp = Array[UInt8, 32](uninitialized=True)
+    var pos = 0
+    for i in range(n):
+        var value = values[unsafe_offset=i]
+        if isnan(value) or isinf(value) or capacity - pos < 17:
+            return -1
+        var size = Int(
+            external_call["strfromd", Int32](
+                tmp.unsafe_ptr(), UInt(32), spec.as_c_string_span().ptr(), abs(value)
+            )
+        )
+        if size < 0 or size >= 32:
+            return -1
+        var exponent = 0
+        for k in range(digits + 3, size):
+            exponent = exponent * 10 + Int(tmp[k]) - 48
+        if tmp[digits + 2] == 45:
+            exponent = -exponent
+        if value != 0:
+            exponent += 1
+        var mag = abs(exponent)
+        var start = pos + 3 - Int(mag >= 100)
+        for j in range(pos, start):
+            output[unsafe_offset=j] = 32
+        if value < 0:
+            output[unsafe_offset=start - 1] = 45
+        if tcl != 0:
+            output[unsafe_offset=start] = 48
+            start += 1
+        output[unsafe_offset=start] = 46
+        output[unsafe_offset=start + 1] = tmp[0]
+        for j in range(2, digits + 1):
+            output[unsafe_offset=start + j] = tmp[j]
+        var e = start + digits + 1
+        output[unsafe_offset=e] = 69
+        output[unsafe_offset=e + 1] = 45 if exponent < 0 else 43
+        if mag >= 100:
+            output[unsafe_offset=e + 2] = UInt8(48 + mag // 100)
+        output[unsafe_offset=pos + 13] = UInt8(48 + mag // 10 % 10)
+        output[unsafe_offset=pos + 14] = UInt8(48 + mag % 10)
+        pos += 15
+        if i % 5 == 4 or i == n - 1:
+            output[unsafe_offset=pos] = 13
+            output[unsafe_offset=pos + 1] = 10
+            pos += 2
+    return pos

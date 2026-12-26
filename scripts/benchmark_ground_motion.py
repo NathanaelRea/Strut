@@ -9,7 +9,11 @@ from synthetic_ground_motion import (
     MODELS,
     MotionParams,
     RDKParams,
+    _gamma_ppf,
+    format_motion,
+    gamma_modulation,
     generate_acceleration,
+    integrate,
 )
 
 
@@ -24,18 +28,31 @@ def measure(model, seed, duration, dt, repeats):
         rdk=rdk,
         pga=None if rdk else 0.3,
     )
-    total = []
-    for i in range(repeats + 1):
-        start = process_time_ns()
-        values = generate_acceleration(params)
-        end = process_time_ns()
-        if i:
-            total.append(end - start)
-        if i < repeats:
-            del values
-    elapsed = median(total) / 1e6
+    values = generate_acceleration(params)
+
+    def timed(operation, *, cold=False):
+        timings = []
+        for _ in range(repeats):
+            if cold:
+                gamma_modulation.cache_clear()
+                _gamma_ppf.cache_clear()
+            start = process_time_ns()
+            result = operation()
+            timings.append(process_time_ns() - start)
+            del result
+        return median(timings) / 1e6
+
+    def generate():
+        return generate_acceleration(params)
+
+    cold = f"{timed(generate, cold=True):9.3f}" if rdk else "        -"
+    elapsed = timed(generate)
+    integration = timed(lambda: integrate(values, dt))
+    at2 = timed(lambda: format_motion(params, "at2", values))
+    dt2 = timed(lambda: format_motion(params, "dt2", values))
     print(
         f"{model:16} {len(values):8d} {elapsed:10.3f} {len(values) * 1000 / elapsed:14,.0f}"
+        f" {cold} {integration:10.3f} {at2:8.3f} {dt2:8.3f}"
     )
 
 
@@ -58,7 +75,9 @@ def main():
     if args.repeats < 1:
         parser.error("repeats must be positive")
     print("Median CPU milliseconds, excluding import, warmup and file I/O")
-    print("Model             Samples   Total ms      Samples/s")
+    print(
+        "Model             Samples   Generate      Samples/s  Cold RDK  Integrate      AT2      DT2"
+    )
     for model in [args.model] if args.model else MODELS:
         measure(model, args.seed, args.duration, args.dt, args.repeats)
 

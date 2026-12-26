@@ -97,7 +97,6 @@ ENVELOPES = ("saragoni-hart", "trapezoidal")
 
 _SUFFIX_FORMATS = {".at2": "at2", ".dt2": "dt2", ".acc": "acc", ".tcl": "tcl"}
 _NEWLINE = "\r\n"
-_VALUES_PER_LINE = 5
 _NPTS_DT_RE = re.compile(
     r"NPTS=\s*(\d+)\s*,\s*DT=\s*([0-9.Ee+-]+)\s*SEC", re.IGNORECASE
 )
@@ -286,16 +285,22 @@ def envelope_values(params: MotionParams) -> list[float]:
 
 def integrate(values: Sequence[float], dt: float) -> tuple[list[float], list[float]]:
     """Trapezoid-rule velocity and displacement from rest."""
-    vel = [0.0] * len(values)
-    disp = [0.0] * len(values)
-    for k in range(1, len(values)):
-        vel[k] = vel[k - 1] + 0.5 * dt * (values[k - 1] + values[k])
-        disp[k] = disp[k - 1] + 0.5 * dt * (vel[k - 1] + vel[k])
-    return vel, disp
+    buffer = ctypes.c_double * len(values)
+    velocity, displacement = buffer(), buffer()
+    _motion_library().integrate_v1(
+        _double_buffer(values), velocity, displacement, len(values), dt
+    )
+    return velocity[:], displacement[:]
 
 
-KERNEL_SOURCE = (
-    Path(__file__).resolve().parents[1] / "src/mojo/ground_motion/kernels.mojo"
+def _double_buffer(values: Sequence[float]):
+    return (ctypes.c_double * len(values)).from_buffer(array("d", values))
+
+
+KERNEL_SOURCES = tuple(
+    sorted(
+        (Path(__file__).resolve().parents[1] / "src/mojo/ground_motion").glob("*.mojo")
+    )
 )
 
 
@@ -306,6 +311,10 @@ def _motion_library():
     lib = ctypes.CDLL(str(path))
     data = ctypes.POINTER(ctypes.c_double)
     size, real = ctypes.c_ssize_t, ctypes.c_double
+    lib.integrate_v1.argtypes = [data] * 3 + [size, real]
+    lib.integrate_v1.restype = None
+    lib.format_motion_v1.argtypes = [data, size, size, ctypes.c_void_p, size]
+    lib.format_motion_v1.restype = size
     lib.continuous_v1.argtypes = [data] * 3 + [size, real, real, real]
     lib.clough_penzien_v1.argtypes = [data] * 4 + [size, size, real, real]
     lib.rdk2008_v1.argtypes = [data] * 4 + [size, real, real]
@@ -412,6 +421,18 @@ class ContinuousGroundMotion:
         # the output grid would change acceleration at shared timestamps.
         n = max(1024, math.ceil(duration * cutoff * 64))
         self._native = _NativeMotion(params, duration, terms, n)
+
+    def time_series(
+        self, tag: int, *, factor: float = 1.0, start_time: float = 0.0
+    ) -> dict:
+        """Strut JSON time series evaluated at solver times. Acceleration is in g before scaling."""
+        return {
+            "type": "ContinuousMotion",
+            "tag": tag,
+            "factor": factor,
+            "start_time": start_time,
+            "coefficients": self._native.terms[:] + self._native.config[:],
+        }
 
     def sample(self, dt: float) -> list[float]:
         """Sample the full duration, including both endpoints."""
@@ -589,6 +610,7 @@ def _gamma_p(a: float, x: float) -> float:
     return max(0.0, 1.0 - math.exp(log_prefix) * h)
 
 
+@functools.lru_cache(maxsize=256)
 def _gamma_ppf(p: float, a: float) -> float:
     """Quantile of the unit-rate gamma distribution with shape ``a``."""
     if not 0.0 < p < 1.0:
@@ -690,6 +712,7 @@ def max_d5_95_over_t_mid() -> float:
     return _arias_spread_ratio(1.0)
 
 
+@functools.lru_cache(maxsize=128)
 def gamma_modulation(
     arias_intensity: float, d5_95: float, t_mid: float
 ) -> GammaModulation:
@@ -1266,12 +1289,15 @@ def fortran_e(
     return body.rjust(width)
 
 
-def _value_lines(values: Sequence[float], digits: int, leading_zero: bool) -> list[str]:
-    lines = []
-    for start in range(0, len(values), _VALUES_PER_LINE):
-        chunk = values[start : start + _VALUES_PER_LINE]
-        lines.append("".join(fortran_e(v, digits, 15, leading_zero) for v in chunk))
-    return lines
+def _value_text(values: Sequence[float], *, tcl: bool = False) -> str:
+    """Native E15 fields, including the final CRLF."""
+    out = ctypes.create_string_buffer(17 * len(values))
+    size = _motion_library().format_motion_v1(
+        _double_buffer(values), len(values), int(tcl), out, len(out)
+    )
+    if size < 0:
+        raise ValueError("cannot format non-finite ground-motion values")
+    return out[:size].decode("ascii")
 
 
 def _peer_dt_text(dt: float) -> str:
@@ -1331,20 +1357,15 @@ def format_motion(params: MotionParams, fmt: str, acceleration: Sequence[float])
     """File text for one of :data:`FORMATS`."""
     if len(acceleration) != params.npts:
         raise ValueError(f"expected {params.npts} samples, got {len(acceleration)}")
-    if fmt == "at2":
-        lines = peer_header(params, "acceleration") + _value_lines(
-            acceleration, 7, False
-        )
-        return _NEWLINE.join(lines)
-    if fmt == "dt2":
-        _, disp = integrate(acceleration, params.dt)
-        disp_cm = [d * G_CM_PER_S2 for d in disp]
-        lines = peer_header(params, "displacement") + _value_lines(disp_cm, 7, False)
-        return _NEWLINE.join(lines)
-    if fmt == "acc":
-        return _NEWLINE.join(_value_lines(acceleration, 7, False)) + _NEWLINE
-    if fmt == "tcl":
-        return _NEWLINE.join(_value_lines(acceleration, 6, True)) + _NEWLINE
+    if fmt in ("at2", "dt2"):
+        quantity = "acceleration" if fmt == "at2" else "displacement"
+        header = _NEWLINE.join(peer_header(params, quantity))
+        if fmt == "dt2":
+            _, disp = integrate(acceleration, params.dt)
+            acceleration = [d * G_CM_PER_S2 for d in disp]
+        return header + _NEWLINE + _value_text(acceleration).removesuffix(_NEWLINE)
+    if fmt in ("acc", "tcl"):
+        return _value_text(acceleration, tcl=fmt == "tcl")
     raise ValueError(f"unknown ground-motion format {fmt!r}; expected one of {FORMATS}")
 
 

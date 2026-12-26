@@ -41,7 +41,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -317,19 +316,6 @@ def resolve_opensees_binary() -> Path:
     return binary
 
 
-def write_opensees_wrapper(run_dir: Path, binary: Path) -> tuple[Path, Path]:
-    """A wrapper that keeps OpenSees' console output (run_opensees.sh drops it)."""
-    log = run_dir / "opensees_console.log"
-    wrapper = run_dir / "opensees_logged.sh"
-    wrapper.write_text(
-        "#!/usr/bin/env bash\n"
-        f'exec {shlex.quote(str(binary))} "$@" >>{shlex.quote(str(log))} 2>&1\n',
-        encoding="utf-8",
-    )
-    wrapper.chmod(0o755)
-    return wrapper, log
-
-
 # --------------------------------------------------------------------------- #
 # Evaluation
 # --------------------------------------------------------------------------- #
@@ -388,6 +374,19 @@ def _engine_progress(rows: int, full: int) -> str | None:
     return f"stopped at row {rows}/{full}"
 
 
+def sweep_environment(
+    run_dir: Path, opensees_binary: Path
+) -> tuple[dict[str, str], Path]:
+    # run_case locates the parity libraries relative to the actual executable.
+    opensees_log = run_dir / "opensees_console.log"
+    env = os.environ.copy()
+    env["OPENSEES_BIN"] = str(opensees_binary.resolve())
+    env["STRUT_OPENSEES_CONSOLE_LOG"] = str(opensees_log.resolve())
+    env["STRUT_VERBOSE"] = "1"
+    env["STRUT_REFRESH_REFERENCE"] = "1"
+    return env, opensees_log
+
+
 def run_one(
     manifest: Path,
     work_root: Path,
@@ -429,11 +428,7 @@ def run_one(
         json.dumps(run_manifest, indent=2) + "\n", encoding="utf-8"
     )
 
-    wrapper, opensees_log = write_opensees_wrapper(run_dir, opensees_binary)
-    env = os.environ.copy()
-    env["OPENSEES_BIN"] = str(wrapper)
-    env["STRUT_VERBOSE"] = "1"
-    env["STRUT_REFRESH_REFERENCE"] = "1"
+    env, opensees_log = sweep_environment(run_dir, opensees_binary)
     cmd = ["uv", "run", "python", str(SCRIPT_DIR / "run_case.py"), str(manifest_copy)]
     if memory_limit_kb is not None:
         cmd = [

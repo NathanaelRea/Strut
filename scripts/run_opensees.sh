@@ -125,9 +125,7 @@ run_script() (
   run_script_name="$(basename "$script_path")"
 
   pushd "$mirrored_script_dir" >/dev/null
-  {
-    "$opensees_bin" "$run_script_name" >/dev/null 2>&1
-  }
+  "$opensees_bin" "$run_script_name" >>"${STRUT_OPENSEES_CONSOLE_LOG:-/dev/null}" 2>&1
   popd >/dev/null
 
   for output_subdir in Data data; do

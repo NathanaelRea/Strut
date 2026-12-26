@@ -15,6 +15,7 @@ def build_ground_motion() -> Path:
     source = root / "src/mojo/ground_motion/kernels.mojo"
     flags = [*mojo_target_args(), *mojo_build_args()]
     digest = hashlib.sha256(source.read_bytes())
+    digest.update(source.with_name("__init__.mojo").read_bytes())
     digest.update(Path(__file__).read_bytes())
     digest.update(repr((version("mojo"), flags)).encode())
     directory = root / "build/strut/ground_motion"
@@ -34,6 +35,8 @@ def build_ground_motion() -> Path:
                         "--num-threads",
                         "1",
                         *flags,
+                        "-I",
+                        str(root / "src/mojo"),
                         str(source),
                         "-o",
                         str(library),

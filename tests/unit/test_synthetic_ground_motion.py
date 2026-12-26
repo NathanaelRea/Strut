@@ -707,3 +707,31 @@ def test_rdk_short_tail(npts):
             h.append(w / root * math.exp(-_RDK.zeta_f * angle) * math.sin(root * angle))
         expected = sum(x * y for x, y in zip(h, noise)) / math.hypot(*h)
         assert unit[k] == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize("tcl", [False, True])
+def test_bulk_format_matches_fortran_fields(tcl):
+    rng = random.Random(7)
+    values = [0.0, -0.0, 9.99999996e-3, -1e-101, 1e99, 5e-324, sys.float_info.max]
+    values.extend(
+        rng.uniform(-1, 1) * 10.0 ** rng.randint(-300, 300) for _ in range(1000)
+    )
+    fields = [sgm.fortran_e(x, 6 if tcl else 7, 15, tcl) for x in values]
+    expected = "".join(
+        "".join(fields[i : i + 5]) + "\r\n" for i in range(0, len(fields), 5)
+    )
+    assert sgm._value_text(values, tcl=tcl) == expected
+    with pytest.raises(ValueError, match="non-finite"):
+        sgm._value_text([float("inf")], tcl=tcl)
+
+
+def test_integrate_nonzero_initial_acceleration():
+    assert sgm.integrate([], 0.5) == ([], [])
+    assert sgm.integrate([2.0, 4.0, -2.0], 0.5) == ([0.0, 1.5, 2.0], [0.0, 0.375, 1.25])
+
+
+def test_rdk_reuses_physical_modulation_across_seeds():
+    sgm.gamma_modulation.cache_clear()
+    first = sgm.rdk_modulation_for(_rdk_params(seed=3))
+    assert sgm.rdk_modulation_for(_rdk_params(seed=7)) is first
+    assert sgm.gamma_modulation(0.07, 8.0, 6.0) != first

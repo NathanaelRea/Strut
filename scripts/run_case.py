@@ -56,6 +56,10 @@ def _strut_parity_env(repo_root, case_root, env, cleanup):
     shim = cleanup.enter_context(TemporaryDirectory(prefix="openblas-", dir=generated))
     for soname in ("libopenblas.so.0", "libblas.so.3", "liblapack.so.3"):
         (Path(shim) / soname).symlink_to(openblas)
+    # Match the generalized eigenvalue iteration even on hosts without ARPACK.
+    arpack = openblas.with_name("libarpack.so.2")
+    if arpack.is_file():
+        (Path(shim) / arpack.name).symlink_to(arpack)
     # The pinned engine builds SuperLU with its internal BLAS kernels.
     superlu = library_dir()
     if (superlu / "libsuperlu.so.6").is_file():

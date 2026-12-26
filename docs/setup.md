@@ -22,9 +22,11 @@ uv run scripts/synthetic_ground_motion.py motion.AT2 --model continuous --seed 4
 uv run scripts/benchmark_ground_motion.py --model rdk2008 --duration 20 --dt 0.005
 ```
 
-Omit `--model` from the benchmark to time all three generators. It reports median CPU time after warmup, including Python list conversion and excluding file I/O.
+Omit `--model` from the benchmark to time all three generators. It reports median CPU time after warmup, including Python list conversion and excluding file I/O. Generation, integration and formatting are timed separately. DT2 includes integration. Cold RDK clears the gamma quantile and modulation caches before each generation.
 
 For Clough-Penzien and RDK2008, Python prepares the filter parameters and seeded uniform draws. Mojo converts those draws to Gaussian noise and evaluates the filters, envelopes and scaling. Expect small floating-point differences from older Python-generated records. Changing the sampling interval changes the noise history in these two models. Use continuous motion for comparisons at shared timestamps.
+
+For an example of separating generator differences from solver roundoff, see the [Ex3 cantilever force investigation](research/synthetic-cantilever-parity.md).
 
 ### Sampling one synthetic motion at multiple resolutions
 
@@ -58,7 +60,14 @@ The generator sums 64 seeded harmonics weighted by the Clough-Penzien filter res
 
 The generator estimates peak acceleration and corrects velocity and displacement drift on a fixed internal grid. Individual output grids can miss the peak and retain small integration residuals. The shared-sample guarantee applies to acceleration. The `.DT2` writer integrates displacement separately at each output step.
 
-To isolate solver integration error, keep one input file fixed while varying the solver step. Regenerating the file at each step also tests the effect of sampling the excitation.
+For a Strut JSON case, evaluate the excitation directly at solver times. Reuse the same series when changing the analysis step. This avoids interpolation between file samples. The example scales acceleration from g to m/s².
+
+```python
+case["time_series"] = [motion.time_series(tag=2, factor=9.80665, start_time=0.0)]
+case["pattern"] = {"type": "UniformExcitation", "tag": 2, "direction": 1, "accel": 2}
+```
+
+The series stores calibrated coefficients and returns zero outside the motion interval. Choose a step small enough to resolve the carriers. For OpenSees comparisons, use a sampled Path series in both solvers. Keep the input file fixed to isolate integration error. Regenerating the file at each step also tests the effect of sampling the excitation.
 
 ## OpenSees reference binaries
 
