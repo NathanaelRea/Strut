@@ -1,6 +1,6 @@
 from solver.assembly.context import ActiveElementLoadState
+from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly.frame_mass import (
-    FrameMass,
     add_frame_excitation,
     add_rotational_frame_excitation,
     clear_frame_excitation,
@@ -122,11 +122,12 @@ def add_uniform_excitation_load(
     mpc_dof_pool: List[Int],
     mpc_coeff_pool: List[Float64],
     mut load: List[Float64],
-    mut frame_masses: List[FrameMass],
+    mut cache: SurfaceAssemblyCache,
     frame_excitation_scale: Float64 = 2.0,
 ) raises:
     var inertia: List[Float64] = []
     inertia.resize(len(mass), 0.0)
+    ref frame_masses = cache.frame_masses
     clear_frame_excitation(frame_masses)
     for excitation in excitations:
         var accel = uniform_excitation_acceleration(
@@ -135,6 +136,7 @@ def add_uniform_excitation_load(
         if excitation.direction <= ndm:
             for idx in range(excitation.direction - 1, len(mass), ndf):
                 inertia[idx] -= mass[idx] * accel
+            cache.continuum.add_brick_excitation(excitation.direction - 1, accel, inertia)
             add_frame_excitation(
                 frame_masses, excitation.direction - 1, accel, frame_excitation_scale, inertia
             )
@@ -148,6 +150,7 @@ def add_uniform_excitation_load(
                         j + 1, ndm, node.x, node.y, node.z
                     )
                     inertia[index] -= mass[index] * influence[index]
+            cache.continuum.add_brick_excitation(-1, accel, inertia, influence)
             add_rotational_frame_excitation(
                 frame_masses, influence, frame_excitation_scale, inertia
             )
@@ -410,7 +413,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
         mpc_dof_pool: List[Int],
         mpc_coeff_pool: List[Float64],
         mut active: List[Float64],
-        mut frame_masses: List[FrameMass],
+        mut cache: SurfaceAssemblyCache,
         frame_excitation_scale: Float64 = 2.0,
     ) raises:
         ref model = self.model[]
@@ -429,7 +432,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             mpc_dof_pool,
             mpc_coeff_pool,
             active,
-            frame_masses,
+            cache,
             frame_excitation_scale,
         )
 
@@ -439,7 +442,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
         has_transformation_mpc: Bool,
         mpc_coeff_pool: List[Float64],
         mut active: List[Float64],
-        mut frame_masses: List[FrameMass],
+        mut cache: SurfaceAssemblyCache,
     ) raises:
         ref model = self.model[]
         active.resize(model.total_dofs, 0.0)
@@ -453,7 +456,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             model.mpc_dof_pool,
             mpc_coeff_pool,
             active,
-            frame_masses,
+            cache,
         )
 
     def set_initial_velocity(self, free: List[Int], ndf: Int, mut velocity: List[Float64]):

@@ -624,6 +624,7 @@ def _scatter_continuum[
 
 struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
+    var excitation_bricks: List[Int]
     var drucker_prager_bricks: List[Int]
     var rocking_entries: List[Int]
     var nonlinear: List[Int]
@@ -641,6 +642,7 @@ struct ContinuumAssemblyCache(Movable):
 
     def __init__(out self):
         self.material_dt = 0.0
+        self.excitation_bricks = []
         self.drucker_prager_bricks = []
         self.rocking_entries = []
         self.nonlinear = []
@@ -1446,6 +1448,8 @@ struct ContinuumAssemblyCache(Movable):
                 and not entry.element.initial_nd_offsets
             ):
                 self.drucker_prager_bricks.append(len(self.entries))
+            if elem.type == "stdBrick" and len(entry.element.mass) > 0:
+                self.excitation_bricks.append(len(self.entries))
             entry.integrate_elastic_brick_force = (
                 elem.type == "stdBrick" and not entry.element.is_nonlinear()
             )
@@ -1878,6 +1882,27 @@ struct ContinuumAssemblyCache(Movable):
                 var value = entry.element.lumped_mass[a]
                 mass[d] += value
                 rayleigh[d] += value
+
+    def add_brick_excitation(
+        self,
+        direction: Int,
+        acceleration: Float64,
+        mut inertia: List[Float64],
+        influence: List[Float64] = [],
+    ):
+        # Brick::addInertiaLoadToUnbalance uses all eight nodes, including
+        # restrained columns, before the constraints transform the load.
+        for index in self.excitation_bricks:
+            ref entry = self.entries[index]
+            for row in range(24):
+                var load = 0.0
+                # The three translation blocks are uncoupled.
+                if direction >= 0 and row % 3 != direction:
+                    continue
+                for col in range(row % 3, 24, 3):
+                    var a = acceleration if direction >= 0 else influence[entry.dofs[col]]
+                    load += entry.element.mass[row * 24 + col] * a
+                inertia[entry.dofs[row]] -= load
 
     def add_consistent_mass(
         self,

@@ -753,7 +753,7 @@ def run_transient_linear[
                 mpc_dof_pool,
                 mpc_coeff_pool,
                 F_ext_step,
-                shell_cache.frame_masses,
+                shell_cache,
             )
             if len(loads.extra_plain) > 0:
                 loads.add_extra_plain_nodal(t, F_ext_step)
