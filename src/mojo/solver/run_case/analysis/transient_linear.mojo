@@ -8,7 +8,7 @@ from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.assembly.context import AssemblyScratch
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
-from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
+from solver.assembly.frame_mass import add_frame_mass_sparse
 from solver.run_case.session import SessionProgress
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
 from std.algorithm import vectorize
@@ -449,7 +449,7 @@ def run_transient_linear[
     ref mpc_coeff_pool = model.mpc_coeff_pool
     ref constrained = model.constrained
     ref runtime_metrics = profile.metrics
-    clear_frame_excitation(shell_cache.frame_masses)
+    shell_cache.clear_excitation()
     var dt = analysis.dt
     if dt <= 0.0:
         abort("transient_linear requires dt > 0")
@@ -753,7 +753,7 @@ def run_transient_linear[
                 mpc_dof_pool,
                 mpc_coeff_pool,
                 F_ext_step,
-                shell_cache.frame_masses,
+                shell_cache,
             )
             if len(loads.extra_plain) > 0:
                 loads.add_extra_plain_nodal(t, F_ext_step)

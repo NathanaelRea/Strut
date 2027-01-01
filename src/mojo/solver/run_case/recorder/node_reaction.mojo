@@ -123,8 +123,10 @@ def resisting_reaction(
     dof: Int,
     auto_force: Float64 = 0.0,
 ) raises -> Float64:
+    ref correction = state.shell_cache.excitation_reaction_correction
     return (
         internal[dof]
+        + (correction[dof] if len(correction) else 0.0)
         - external[dof]
         - auto_force
         - lagrange_constraint_force(

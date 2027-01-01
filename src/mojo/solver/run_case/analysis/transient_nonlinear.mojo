@@ -26,7 +26,7 @@ from solver.assembly.stiffness_internal_links import (
     matrix_link_inerter_pdelta_tangent,
     matrix_link_rate_pdelta,
 )
-from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
+from solver.assembly.frame_mass import add_frame_mass_sparse
 from solver.run_case.analysis.wall3d_inertia import (
     add_sfi_wall_inertia_correction,
     add_component_inertia_correction,
@@ -2091,7 +2091,7 @@ def run_transient_nonlinear(
     ref runtime_metrics = profile.metrics
     domain.assembly.creep_enabled = analysis.creep_enabled
     shell_cache.start_material_time(analysis.start_time)
-    clear_frame_excitation(shell_cache.frame_masses)
+    shell_cache.clear_excitation()
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -4041,7 +4041,7 @@ def run_transient_nonlinear(
                     mpc_dof_pool,
                     mpc_coeff_pool,
                     F_ext_step,
-                    shell_cache.frame_masses,
+                    shell_cache,
                 )
             if len(loads.extra_plain) > 0:
                 loads.add_extra_plain_nodal(t, F_ext_step)

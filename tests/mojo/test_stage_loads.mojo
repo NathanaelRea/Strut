@@ -2,7 +2,7 @@ from std.collections import List
 from std.memory import Pointer
 from std.testing import assert_equal
 
-from solver.assembly.frame_mass import FrameMass
+from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.input_types import (
     UniformExcitationInput,
@@ -139,12 +139,12 @@ def main() raises:
     stage.pattern.excitations = [UniformExcitationInput(1, 10, 0.0, 1.0)]
     stage.loads = [NodalLoadInput(1, 1, 1.0), NodalLoadInput(1, 2, 1.0)]
     loads.replace_pattern(stage, False, False, True)
-    var frame_masses: List[FrameMass] = []
+    var cache = SurfaceAssemblyCache()
     loads.prepare_excitation(False, active)
-    loads.add_excitation_at(2.0, [3.0, 2.0], 2, False, [], [], [], active, frame_masses)
+    loads.add_excitation_at(2.0, [3.0, 2.0], 2, False, [], [], [], active, cache)
     assert_equal(active[0], 11.0)
     assert_equal(active[1], 9.0)
     loads.prepare_excitation(True, active)
-    loads.add_excitation_at(2.0, [3.0, 2.0], 2, False, [], [], [], active, frame_masses)
+    loads.add_excitation_at(2.0, [3.0, 2.0], 2, False, [], [], [], active, cache)
     assert_equal(active[0], 12.0)
     assert_equal(active[1], 10.0)
