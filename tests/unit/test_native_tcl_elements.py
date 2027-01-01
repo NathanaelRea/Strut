@@ -1243,20 +1243,36 @@ analyze 4 .10
 
 
 @pytest.mark.parametrize(
-    ("algorithm", "ties", "expected"),
+    ("algorithm", "ties", "update_density", "expected"),
     [
-        ("Linear", "", -1.778631905125892e-5),
-        ("Newton", "", -1.778631905125892e-5),
-        ("Newton", "foreach n {6 7 8} {equalDOF 5 $n 1 2 3}", -1.772891566265061e-5),
+        ("Linear", "", False, -1.778631905125892e-5),
+        ("Newton", "", False, -1.778631905125892e-5),
+        (
+            "Newton",
+            "foreach n {6 7 8} {equalDOF 5 $n 1 2 3}",
+            False,
+            -1.772891566265061e-5,
+        ),
+        (
+            "Newton",
+            "foreach n {6 7 8} {equalDOF 5 $n 1 2 3}",
+            True,
+            -1.772891566265061e-5,
+        ),
     ],
 )
 def test_stdbrick_uniform_excitation_includes_restrained_mass_columns(
-    tmp_path, algorithm, ties, expected
+    tmp_path, algorithm, ties, update_density, expected
 ):
     entry = tmp_path / "brick_excitation.tcl"
+    material = (
+        "PressureDependentElastic3D 1 10000 0.25 0 0 100 10"
+        if update_density
+        else "ElasticIsotropic 1 10000 0.25 2"
+    )
     entry.write_text(
         f"""model BasicBuilder -ndm 3 -ndf 3
-nDMaterial ElasticIsotropic 1 10000 0.25 2
+nDMaterial {material}
 node 1 0 0 0
 node 2 1 0 0
 node 3 1 1 0
@@ -1280,16 +1296,31 @@ test NormDispIncr 1e-4 30
 algorithm {algorithm}
 integrator Newmark 0.5 0.25
 analysis Transient
+recorder Node -precision 16 -file rx.out -node 1 5 6 -dof 1 reaction
+recorder Element -precision 16 -file el.out -ele 1 forces
+{"setParameter -value 2 -ele 1 rho" if update_density else ""}
 analyze 1 0.005
-puts "X [nodeDisp 5 1]"
+reactions
+puts "X [nodeDisp 5 1] [eleForce 1 1] [eleForce 1 13] [nodeReaction 1 1] [nodeReaction 5 1] [nodeReaction 6 1]"
 """
     )
+    output = tmp_path / "out"
     result = subprocess.run(
-        [find_solver(ROOT), entry],
+        [find_solver(ROOT), "--interactive-tcl", entry, "--output", output],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         check=True,
     )
     # OpenSees 3.8.0 multiplies the full brick mass by the base acceleration.
-    assert float(result.stdout.split("X ")[-1]) == pytest.approx(expected)
+    base, top = (
+        (0.5082289156626504, 0.4727710843373492)
+        if ties
+        else (0.506698158633095, 0.4743018413669047)
+    )
+    values = [float(x) for x in result.stdout.split("X ")[-1].split()]
+    assert values == pytest.approx([expected, base, top, base, top, top])
+    reactions = [float(x) for x in (output / "rx.out").read_text().split()]
+    forces = [float(x) for x in (output / "el.out").read_text().split()]
+    assert reactions == pytest.approx([base, top, top])
+    assert [forces[0], forces[12]] == pytest.approx([base, top])

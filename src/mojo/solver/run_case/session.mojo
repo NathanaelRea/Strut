@@ -2587,7 +2587,7 @@ struct SessionProgress(Movable):
                     replay_time,
                     model.M_total,
                     model.assembly.ndf,
-                    model.has_transformation_mpc,
+                    False,  # Reactions use original nodes. printB reduces the residual below.
                     model.mpc_row_offsets,
                     model.mpc_dof_pool,
                     model.mpc_coeff_pool,

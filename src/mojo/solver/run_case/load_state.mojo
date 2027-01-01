@@ -3,7 +3,6 @@ from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly.frame_mass import (
     add_frame_excitation,
     add_rotational_frame_excitation,
-    clear_frame_excitation,
 )
 from tag_types import ElementLoadTypeTag, PatternTypeTag, TimeSeriesTypeTag
 from std.memory import Pointer
@@ -127,8 +126,8 @@ def add_uniform_excitation_load(
 ) raises:
     var inertia: List[Float64] = []
     inertia.resize(len(mass), 0.0)
+    cache.clear_excitation()
     ref frame_masses = cache.frame_masses
-    clear_frame_excitation(frame_masses)
     for excitation in excitations:
         var accel = uniform_excitation_acceleration(
             excitation, t, time_series, time_series_values, time_series_times
@@ -155,9 +154,15 @@ def add_uniform_excitation_load(
                 frame_masses, influence, frame_excitation_scale, inertia
             )
     if has_transformation_mpc:
-        inertia = _collapse_load_keeping_restrained(
+        var reduced = _collapse_load_keeping_restrained(
             inertia, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
         )
+        # Recorders subtract the reduced solve vector. Restore the original
+        # nodal distribution for reactions at retained and constrained DOFs.
+        for i in range(len(mass)):
+            inertia[i] = reduced[i] - inertia[i]
+        cache.excitation_reaction_correction = inertia^
+        inertia = reduced^
     for i in range(len(mass)):
         load[i] += inertia[i]
 
