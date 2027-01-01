@@ -18,10 +18,10 @@ jobs:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
     steps:
-      - name: Require an Intel CPU
+      - name: Require Xeon Platinum 8573C
         run: |
           lscpu | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -q GenuineIntel /proc/cpuinfo
+          grep -Eim1 '^model name[[:space:]]*:\s*Intel\(R\) Xeon\(R\) Platinum 8573C([[:space:]]|$)' /proc/cpuinfo
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
