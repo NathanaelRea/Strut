@@ -1,4 +1,4 @@
-name: Intel shell bisect for issue 157
+name: Isolate PR 151 on Xeon 8573C
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   bisect:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 165
     env:
       STRUT_MOJO_ASSERT: safe
       STRUT_MOJO_BUILD_THREADS: "0"
@@ -34,10 +34,10 @@ jobs:
           run-id: 51954196375
           github-token: ${{ github.token }}
           path: history
-      - name: Bisect control_shell_104 with one thread
+      - name: Compare each solver change in PR 151
         run: bash .github/scripts/benchmark/bisect_157.sh
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('results/**') != ''
         with:
-          name: intel-bisect-157
+          name: intel-isolation-157
           path: results/
