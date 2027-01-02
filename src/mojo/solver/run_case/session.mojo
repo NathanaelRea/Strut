@@ -524,6 +524,7 @@ struct SessionProtocol(Movable):
 struct SessionProgress(Movable):
     var enabled: Bool
     var recording_only: Bool
+    var track_energy: Bool
     var protocol: SessionProtocol
     var callbacks: Optional[SessionCallbacks]
     var pending: Optional[SessionCommand]
@@ -591,6 +592,7 @@ struct SessionProgress(Movable):
     def __init__(out self, enabled: Bool) raises:
         self.enabled = enabled
         self.recording_only = False
+        self.track_energy = True
         self.protocol = SessionProtocol(enabled)
         self.callbacks = None
         self.pending = None

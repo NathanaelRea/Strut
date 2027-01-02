@@ -1657,6 +1657,247 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
 
 
 @always_inline
+def _fiber_section3d_runtime_commit_and_eval_steel02_group_simd[
+    width: Int, track_energy: Bool
+](
+    mut sec_def: FiberSection3dDef,
+    family_offset: Int,
+    slot_start: Int,
+    count: Int,
+    mat_def: UniMaterialParams,
+    comm_eps0: Float64,
+    comm_kappa_y: Float64,
+    comm_kappa_z: Float64,
+    eps0: Float64,
+    kappa_y: Float64,
+    kappa_z: Float64,
+    mut axial_force: Float64,
+    mut moment_y: Float64,
+    mut moment_z: Float64,
+    mut k11: Float64,
+    mut k12: Float64,
+    mut k13: Float64,
+    mut k22: Float64,
+    mut k23: Float64,
+    mut k33: Float64,
+):
+    """Fuse deferred Steel02 commit and next trial evaluation into a single pass."""
+    if count <= 0:
+        return
+
+    var fy = SIMD[DType.float64, width](mat_def.p0)
+    var e0 = SIMD[DType.float64, width](mat_def.p1)
+    var b = SIMD[DType.float64, width](mat_def.p2)
+    var r0 = SIMD[DType.float64, width](mat_def.p3)
+    var cr1 = SIMD[DType.float64, width](mat_def.p4)
+    var cr2 = SIMD[DType.float64, width](mat_def.p5)
+    var a1 = SIMD[DType.float64, width](mat_def.p6)
+    var a2 = SIMD[DType.float64, width](mat_def.p7)
+    var a3 = SIMD[DType.float64, width](mat_def.p8)
+    var a4 = SIMD[DType.float64, width](mat_def.p9)
+    var sigini = SIMD[DType.float64, width](mat_def.p10)
+    var esh = b * e0
+    var epsy = fy / e0
+    var sigini_over_e0 = sigini / e0
+    var pos_inv_denom = SIMD[DType.float64, width](1.0) / (
+        SIMD[DType.float64, width](2.0) * (a4 * epsy)
+    )
+    var neg_inv_denom = SIMD[DType.float64, width](1.0) / (
+        SIMD[DType.float64, width](2.0) * (a2 * epsy)
+    )
+
+    var c_eps0_vec = SIMD[DType.float64, width](comm_eps0)
+    var c_ky_vec = SIMD[DType.float64, width](comm_kappa_y)
+    var c_kz_vec = SIMD[DType.float64, width](comm_kappa_z)
+    var eps0_vec = SIMD[DType.float64, width](eps0)
+    var ky_vec = SIMD[DType.float64, width](kappa_y)
+    var kz_vec = SIMD[DType.float64, width](kappa_z)
+
+    var y_ptr = sec_def.steel02_y_rel.unsafe_ptr()
+    var z_ptr = sec_def.steel02_z_rel.unsafe_ptr()
+    var area_ptr = sec_def.steel02_area.unsafe_ptr()
+    var eps_c_ptr = unsafe_untrack(sec_def.runtime_s2_eps_c.unsafe_ptr())
+    var sig_c_ptr = unsafe_untrack(sec_def.runtime_s2_sig_c.unsafe_ptr())
+    var tan_c_ptr = unsafe_untrack(sec_def.runtime_s2_tangent_c.unsafe_ptr())
+    var emin_c_ptr = unsafe_untrack(sec_def.runtime_s2_epsmin_c.unsafe_ptr())
+    var emax_c_ptr = unsafe_untrack(sec_def.runtime_s2_epsmax_c.unsafe_ptr())
+    var epl_c_ptr = unsafe_untrack(sec_def.runtime_s2_epspl_c.unsafe_ptr())
+    var es0_c_ptr = unsafe_untrack(sec_def.runtime_s2_epss0_c.unsafe_ptr())
+    var ss0_c_ptr = unsafe_untrack(sec_def.runtime_s2_sigs0_c.unsafe_ptr())
+    var er_c_ptr = unsafe_untrack(sec_def.runtime_s2_epsr_c.unsafe_ptr())
+    var sr_c_ptr = unsafe_untrack(sec_def.runtime_s2_sigr_c.unsafe_ptr())
+    var kon_c_ptr = unsafe_untrack(sec_def.runtime_s2_kon_c.unsafe_ptr())
+
+    var acc_n = SIMD[DType.float64, width](0.0)
+    var acc_my = SIMD[DType.float64, width](0.0)
+    var acc_mz_neg = SIMD[DType.float64, width](0.0)
+    var acc_k11 = SIMD[DType.float64, width](0.0)
+    var acc_k12 = SIMD[DType.float64, width](0.0)
+    var acc_k13_neg = SIMD[DType.float64, width](0.0)
+    var acc_k22 = SIMD[DType.float64, width](0.0)
+    var acc_k23_neg = SIMD[DType.float64, width](0.0)
+    var acc_k33 = SIMD[DType.float64, width](0.0)
+
+    var i = 0
+    while i < count:
+        var fi = family_offset + i
+        var slot = slot_start + i
+        var y_vec = y_ptr.unsafe_load[width=width, alignment=1](fi)
+        var z_vec = z_ptr.unsafe_load[width=width, alignment=1](fi)
+        var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
+        var comm_eps = c_eps0_vec + z_vec * c_ky_vec - y_vec * c_kz_vec
+        var trial_eps = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
+
+        var old_eps = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_kon = load_int32_ptr_contiguous_simd[width](kon_c_ptr, slot)
+        var keeps_1 = steel02_keeps_branch[width](
+            comm_eps, old_eps, old_kon, sigini, sigini_over_e0
+        )
+        var old_sig = SIMD[DType.float64, width](0.0)
+        var old_tangent = SIMD[DType.float64, width](0.0)
+        var old_epsmin = SIMD[DType.float64, width](0.0)
+        var old_epsmax = SIMD[DType.float64, width](0.0)
+        if not keeps_1:
+            old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            old_tangent = tan_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            old_epsmin = emin_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            old_epsmax = emax_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        comptime if track_energy:
+            if keeps_1:
+                old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_epl = epl_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_es0 = es0_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_ss0 = ss0_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_er = er_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_sr = sr_c_ptr.unsafe_load[width=width, alignment=1](slot)
+
+        var step1 = _steel02_eval_simd_step[width](
+            comm_eps,
+            old_eps,
+            old_sig,
+            old_tangent,
+            old_epsmin,
+            old_epsmax,
+            old_epl,
+            old_es0,
+            old_ss0,
+            old_er,
+            old_sr,
+            old_kon,
+            fy,
+            e0,
+            b,
+            r0,
+            cr1,
+            cr2,
+            a1,
+            a3,
+            sigini,
+            esh,
+            epsy,
+            sigini_over_e0,
+            pos_inv_denom,
+            neg_inv_denom,
+        )
+        comptime if track_energy:
+            var work = sec_def.runtime_s2_work.unsafe_ptr()
+            var previous = work.unsafe_load[width=width, alignment=1](slot)
+            work.unsafe_store[width=width, alignment=1](
+                slot, previous + 0.5 * (step1[1] + old_sig) * (step1[0] - old_eps)
+            )
+        eps_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[0])
+        sig_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[1])
+        tan_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[2])
+        if not keeps_1:
+            emin_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[3])
+            emax_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[4])
+            epl_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[5])
+            es0_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[6])
+            ss0_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[7])
+            er_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[8])
+            sr_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[9])
+            store_int32_ptr_contiguous_simd[width](kon_c_ptr, slot, step1[10])
+            old_epsmin = step1[3]
+            old_epsmax = step1[4]
+            old_epl = step1[5]
+            old_es0 = step1[6]
+            old_ss0 = step1[7]
+            old_er = step1[8]
+            old_sr = step1[9]
+            old_kon = step1[10]
+
+        var keeps_2 = steel02_keeps_branch[width](
+            trial_eps, step1[0], old_kon, sigini, sigini_over_e0
+        )
+        var t_sig = SIMD[DType.float64, width](0.0)
+        var t_tan = SIMD[DType.float64, width](0.0)
+        var t_emin = SIMD[DType.float64, width](0.0)
+        var t_emax = SIMD[DType.float64, width](0.0)
+        if not keeps_2:
+            t_sig = step1[1]
+            t_tan = step1[2]
+            if keeps_1:
+                t_emin = emin_c_ptr.unsafe_load[width=width, alignment=1](slot)
+                t_emax = emax_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            else:
+                t_emin = old_epsmin
+                t_emax = old_epsmax
+
+        var step2 = _steel02_eval_simd_step[width](
+            trial_eps,
+            step1[0],
+            t_sig,
+            t_tan,
+            t_emin,
+            t_emax,
+            old_epl,
+            old_es0,
+            old_ss0,
+            old_er,
+            old_sr,
+            old_kon,
+            fy,
+            e0,
+            b,
+            r0,
+            cr1,
+            cr2,
+            a1,
+            a3,
+            sigini,
+            esh,
+            epsy,
+            sigini_over_e0,
+            pos_inv_denom,
+            neg_inv_denom,
+        )
+        var fs = step2[1] * area_vec
+        var ks = step2[2] * area_vec
+        var ks_z = ks * z_vec
+        var ks_y = ks * y_vec
+        acc_n += fs
+        acc_my += fs * z_vec
+        acc_mz_neg += fs * y_vec
+        acc_k11 += ks
+        acc_k12 += ks_z
+        acc_k13_neg += ks_y
+        acc_k22 += ks_z * z_vec
+        acc_k23_neg += ks_z * y_vec
+        acc_k33 += ks_y * y_vec
+        i += width
+
+    axial_force += acc_n.reduce_add()
+    moment_y += acc_my.reduce_add()
+    moment_z -= acc_mz_neg.reduce_add()
+    k11 += acc_k11.reduce_add()
+    k12 += acc_k12.reduce_add()
+    k13 -= acc_k13_neg.reduce_add()
+    k22 += acc_k22.reduce_add()
+    k23 -= acc_k23_neg.reduce_add()
+    k33 += acc_k33.reduce_add()
+
+
+@always_inline
 def _fiber_section3d_runtime_apply_concrete02_group_simd[
     width: Int, commit: Bool, defer_history: Bool, track_energy: Bool
 ](
@@ -1977,6 +2218,159 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
         k22 += acc_k22.reduce_add()
         k23 -= acc_k23_neg.reduce_add()
         k33 += acc_k33.reduce_add()
+
+
+@always_inline
+def _fiber_section3d_runtime_commit_and_eval_concrete01_group_simd[
+    width: Int, track_energy: Bool
+](
+    mut sec_def: FiberSection3dDef,
+    family_offset: Int,
+    slot_start: Int,
+    count: Int,
+    mat_def: UniMaterialParams,
+    comm_eps0: Float64,
+    comm_kappa_y: Float64,
+    comm_kappa_z: Float64,
+    eps0: Float64,
+    kappa_y: Float64,
+    kappa_z: Float64,
+    mut axial_force: Float64,
+    mut moment_y: Float64,
+    mut moment_z: Float64,
+    mut k11: Float64,
+    mut k12: Float64,
+    mut k13: Float64,
+    mut k22: Float64,
+    mut k23: Float64,
+    mut k33: Float64,
+):
+    """Fuse deferred Concrete01 commit and next trial evaluation into a single pass."""
+    if count <= 0:
+        return
+
+    var fpc_s = mat_def.p0
+    var epsc0_s = mat_def.p1
+    var fpcu_s = mat_def.p2
+    var epscu_s = mat_def.p3
+    var ec0_s = (2.0 * fpc_s) / epsc0_s
+    var soft_tan_s = (fpc_s - fpcu_s) / (epsc0_s - epscu_s) if (epsc0_s != epscu_s) else 0.0
+
+    var fpc = SIMD[DType.float64, width](fpc_s)
+    var epsc0 = SIMD[DType.float64, width](epsc0_s)
+    var fpcu = SIMD[DType.float64, width](fpcu_s)
+    var epscu = SIMD[DType.float64, width](epscu_s)
+    var ec0 = SIMD[DType.float64, width](ec0_s)
+    var softening_tangent = SIMD[DType.float64, width](soft_tan_s)
+
+    var c_eps0_vec = SIMD[DType.float64, width](comm_eps0)
+    var c_ky_vec = SIMD[DType.float64, width](comm_kappa_y)
+    var c_kz_vec = SIMD[DType.float64, width](comm_kappa_z)
+    var eps0_vec = SIMD[DType.float64, width](eps0)
+    var ky_vec = SIMD[DType.float64, width](kappa_y)
+    var kz_vec = SIMD[DType.float64, width](kappa_z)
+
+    var y_ptr = sec_def.concrete01_y_rel.unsafe_ptr()
+    var z_ptr = sec_def.concrete01_z_rel.unsafe_ptr()
+    var area_ptr = sec_def.concrete01_area.unsafe_ptr()
+    var eps_c_ptr = unsafe_untrack(sec_def.runtime_c1_eps_c.unsafe_ptr())
+    var sig_c_ptr = unsafe_untrack(sec_def.runtime_c1_sig_c.unsafe_ptr())
+    var tan_c_ptr = unsafe_untrack(sec_def.runtime_c1_tangent_c.unsafe_ptr())
+    var min_c_ptr = unsafe_untrack(sec_def.runtime_c1_min_strain_c.unsafe_ptr())
+    var end_c_ptr = unsafe_untrack(sec_def.runtime_c1_end_strain_c.unsafe_ptr())
+    var us_c_ptr = unsafe_untrack(sec_def.runtime_c1_unload_slope_c.unsafe_ptr())
+
+    var acc_n = SIMD[DType.float64, width](0.0)
+    var acc_my = SIMD[DType.float64, width](0.0)
+    var acc_mz_neg = SIMD[DType.float64, width](0.0)
+    var acc_k11 = SIMD[DType.float64, width](0.0)
+    var acc_k12 = SIMD[DType.float64, width](0.0)
+    var acc_k13_neg = SIMD[DType.float64, width](0.0)
+    var acc_k22 = SIMD[DType.float64, width](0.0)
+    var acc_k23_neg = SIMD[DType.float64, width](0.0)
+    var acc_k33 = SIMD[DType.float64, width](0.0)
+
+    var i = 0
+    while i < count:
+        var fi = family_offset + i
+        var slot = slot_start + i
+        var y_vec = y_ptr.unsafe_load[width=width, alignment=1](fi)
+        var z_vec = z_ptr.unsafe_load[width=width, alignment=1](fi)
+        var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
+        var comm_strain = c_eps0_vec + z_vec * c_ky_vec - y_vec * c_kz_vec
+        var trial_strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
+
+        var committed_strain = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var step1 = _concrete01_eval_simd_step[width](
+            comm_strain,
+            committed_strain,
+            old_sig,
+            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            min_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            end_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            us_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            fpc,
+            epsc0,
+            fpcu,
+            epscu,
+            ec0,
+            softening_tangent,
+        )
+        comptime if track_energy:
+            var work = sec_def.runtime_c1_work.unsafe_ptr()
+            var previous = work.unsafe_load[width=width, alignment=1](slot)
+            work.unsafe_store[width=width, alignment=1](
+                slot, previous + 0.5 * (step1[0] + old_sig) * (comm_strain - committed_strain)
+            )
+        var unchanged = abs(comm_strain - committed_strain).lt(2.220446049250313e-16)
+        var new_eps = unchanged.select(committed_strain, comm_strain)
+        eps_c_ptr.unsafe_store[width=width, alignment=1](slot, new_eps)
+        sig_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[0])
+        tan_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[1])
+        min_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[2])
+        end_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[3])
+        us_c_ptr.unsafe_store[width=width, alignment=1](slot, step1[4])
+
+        var step2 = _concrete01_eval_simd_step[width](
+            trial_strain,
+            new_eps,
+            step1[0],
+            step1[1],
+            step1[2],
+            step1[3],
+            step1[4],
+            fpc,
+            epsc0,
+            fpcu,
+            epscu,
+            ec0,
+            softening_tangent,
+        )
+        var fs = step2[0] * area_vec
+        var ks = step2[1] * area_vec
+        var ks_z = ks * z_vec
+        var ks_y = ks * y_vec
+        acc_n += fs
+        acc_my += fs * z_vec
+        acc_mz_neg += fs * y_vec
+        acc_k11 += ks
+        acc_k12 += ks_z
+        acc_k13_neg += ks_y
+        acc_k22 += ks_z * z_vec
+        acc_k23_neg += ks_z * y_vec
+        acc_k33 += ks_y * y_vec
+        i += width
+
+    axial_force += acc_n.reduce_add()
+    moment_y += acc_my.reduce_add()
+    moment_z -= acc_mz_neg.reduce_add()
+    k11 += acc_k11.reduce_add()
+    k12 += acc_k12.reduce_add()
+    k13 -= acc_k13_neg.reduce_add()
+    k22 += acc_k22.reduce_add()
+    k23 -= acc_k23_neg.reduce_add()
+    k33 += acc_k33.reduce_add()
 
 
 @always_inline
@@ -3590,6 +3984,47 @@ def fiber_section3d_set_trial_instance(
         ):
             abort("GPU fiber trial does not match the frame deformation")
         return sec_def.trial_response[inst].response
+    var deformation = SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
+    if (
+        len(sec_def.runtime_s2_c1_pending) > 0
+        and sec_def.runtime_s2_c1_pending[inst] != 0
+        and sec_def.runtime_defer_s2_c1
+        and len(sec_def.trial_response) > 0
+        and thermal.count == 0
+        and not sec_def.trial_response[inst].matches(deformation)
+    ):
+        var pending = sec_def.runtime_s2_c1_pending[inst]
+        var comm_def = bitcast[DType.float64, 4](sec_def.trial_response[inst].deformation)
+        sec_def.runtime_s2_c1_pending[inst] = 0
+        var value: FiberSection3dResponse
+        if pending == 2:
+            value = _fiber_section3d_evaluate_indexed_trial[True, False, True, True](
+                sec_def,
+                inst,
+                eps0,
+                kappa_y,
+                kappa_z,
+                thermal,
+                comm_def[0],
+                comm_def[1],
+                comm_def[2],
+            )
+        else:
+            value = _fiber_section3d_evaluate_indexed_trial[True, False, False, True](
+                sec_def,
+                inst,
+                eps0,
+                kappa_y,
+                kappa_z,
+                thermal,
+                comm_def[0],
+                comm_def[1],
+                comm_def[2],
+            )
+        sec_def.trial_response[inst] = FiberTrialResponse[FiberSection3dResponse, 4](
+            deformation, value
+        )
+        return value
     # Rebuild the accepted state immediately before the trial so both
     # evaluations can reuse the same cache lines.
     _fiber_section3d_apply_pending_history(sec_def, inst)
@@ -3599,7 +4034,6 @@ def fiber_section3d_set_trial_instance(
         if len(sec_def.trial_response) > 0:
             sec_def.trial_response[inst].valid = False
         return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z, thermal)
-    var deformation = SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
     # The indexed material kernels overwrite trial histories from the
     # committed histories. The previous trial is still live until commit,
     # revert, or another evaluation of this section instance.
@@ -3651,7 +4085,10 @@ def _fiber_section3d_evaluate_trial(
 
 
 def _fiber_section3d_evaluate_indexed_trial[
-    defer_trial: Bool, commit_deferred: Bool, track_energy: Bool = False
+    defer_trial: Bool,
+    commit_deferred: Bool,
+    track_energy: Bool = False,
+    fuse_commit: Bool = False,
 ](
     mut sec_def: FiberSection3dDef,
     inst: Int,
@@ -3659,6 +4096,9 @@ def _fiber_section3d_evaluate_indexed_trial[
     kappa_y: Float64,
     kappa_z: Float64,
     thermal: ThermalProfile2d = ThermalProfile2d(),
+    comm_eps0: Float64 = 0.0,
+    comm_kappa_y: Float64 = 0.0,
+    comm_kappa_z: Float64 = 0.0,
 ) -> FiberSection3dResponse:
     var axial_force = 0.0
     var moment_y = 0.0
@@ -3673,27 +4113,53 @@ def _fiber_section3d_evaluate_indexed_trial[
     if sec_def.steel02_only_single_def:
         var slot_start = inst * sec_def.steel02_instance_stride
         var mat_def = sec_def.steel02_single_mat_def.params()
-        _fiber_section3d_runtime_apply_steel02_group_simd[
-            FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
-        ](
-            sec_def,
-            0,
-            slot_start,
-            sec_def.steel02_padded_count,
-            mat_def,
-            eps0,
-            kappa_y,
-            kappa_z,
-            axial_force,
-            moment_y,
-            moment_z,
-            k11,
-            k12,
-            k13,
-            k22,
-            k23,
-            k33,
-        )
+        comptime if fuse_commit:
+            _fiber_section3d_runtime_commit_and_eval_steel02_group_simd[
+                FLOAT64_REDUCTION_WIDTH, track_energy
+            ](
+                sec_def,
+                0,
+                slot_start,
+                sec_def.steel02_padded_count,
+                mat_def,
+                comm_eps0,
+                comm_kappa_y,
+                comm_kappa_z,
+                eps0,
+                kappa_y,
+                kappa_z,
+                axial_force,
+                moment_y,
+                moment_z,
+                k11,
+                k12,
+                k13,
+                k22,
+                k23,
+                k33,
+            )
+        else:
+            _fiber_section3d_runtime_apply_steel02_group_simd[
+                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
+            ](
+                sec_def,
+                0,
+                slot_start,
+                sec_def.steel02_padded_count,
+                mat_def,
+                eps0,
+                kappa_y,
+                kappa_z,
+                axial_force,
+                moment_y,
+                moment_z,
+                k11,
+                k12,
+                k13,
+                k22,
+                k23,
+                k33,
+            )
         return FiberSection3dResponse(
             axial_force,
             moment_y,
@@ -3733,38 +4199,39 @@ def _fiber_section3d_evaluate_indexed_trial[
         var slot_start = inst * sec_def.steel02_instance_stride
         if sec_def.steel02_single_definition:
             var mat_def = sec_def.steel02_single_mat_def.params()
-            _fiber_section3d_runtime_apply_steel02_group_simd[
-                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
-            ](
-                sec_def,
-                0,
-                slot_start,
-                sec_def.steel02_padded_count,
-                mat_def,
-                eps0,
-                kappa_y,
-                kappa_z,
-                axial_force,
-                moment_y,
-                moment_z,
-                k11,
-                k12,
-                k13,
-                k22,
-                k23,
-                k33,
-            )
-        else:
-            for g in range(len(sec_def.steel02_group_offsets)):
-                var g_off = sec_def.steel02_group_offsets[g]
-                var mat_def = sec_def.steel02_group_mat_defs[g].params()
+            comptime if fuse_commit:
+                _fiber_section3d_runtime_commit_and_eval_steel02_group_simd[
+                    FLOAT64_REDUCTION_WIDTH, track_energy
+                ](
+                    sec_def,
+                    0,
+                    slot_start,
+                    sec_def.steel02_padded_count,
+                    mat_def,
+                    comm_eps0,
+                    comm_kappa_y,
+                    comm_kappa_z,
+                    eps0,
+                    kappa_y,
+                    kappa_z,
+                    axial_force,
+                    moment_y,
+                    moment_z,
+                    k11,
+                    k12,
+                    k13,
+                    k22,
+                    k23,
+                    k33,
+                )
+            else:
                 _fiber_section3d_runtime_apply_steel02_group_simd[
                     FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
                 ](
                     sec_def,
-                    g_off,
-                    slot_start + g_off,
-                    sec_def.steel02_group_padded_counts[g],
+                    0,
+                    slot_start,
+                    sec_def.steel02_padded_count,
                     mat_def,
                     eps0,
                     kappa_y,
@@ -3779,6 +4246,57 @@ def _fiber_section3d_evaluate_indexed_trial[
                     k23,
                     k33,
                 )
+        else:
+            for g in range(len(sec_def.steel02_group_offsets)):
+                var g_off = sec_def.steel02_group_offsets[g]
+                var mat_def = sec_def.steel02_group_mat_defs[g].params()
+                comptime if fuse_commit:
+                    _fiber_section3d_runtime_commit_and_eval_steel02_group_simd[
+                        FLOAT64_REDUCTION_WIDTH, track_energy
+                    ](
+                        sec_def,
+                        g_off,
+                        slot_start + g_off,
+                        sec_def.steel02_group_padded_counts[g],
+                        mat_def,
+                        comm_eps0,
+                        comm_kappa_y,
+                        comm_kappa_z,
+                        eps0,
+                        kappa_y,
+                        kappa_z,
+                        axial_force,
+                        moment_y,
+                        moment_z,
+                        k11,
+                        k12,
+                        k13,
+                        k22,
+                        k23,
+                        k33,
+                    )
+                else:
+                    _fiber_section3d_runtime_apply_steel02_group_simd[
+                        FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
+                    ](
+                        sec_def,
+                        g_off,
+                        slot_start + g_off,
+                        sec_def.steel02_group_padded_counts[g],
+                        mat_def,
+                        eps0,
+                        kappa_y,
+                        kappa_z,
+                        axial_force,
+                        moment_y,
+                        moment_z,
+                        k11,
+                        k12,
+                        k13,
+                        k22,
+                        k23,
+                        k33,
+                    )
 
     if not commit_deferred and sec_def.concrete02_padded_count > 0:
         if sec_def.runtime_c2_defer_history:
@@ -3820,38 +4338,39 @@ def _fiber_section3d_evaluate_indexed_trial[
         var slot_start = inst * sec_def.concrete01_instance_stride
         if sec_def.concrete01_single_definition:
             var mat_def = sec_def.concrete01_single_mat_def.params()
-            _fiber_section3d_runtime_apply_concrete01_group_simd[
-                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
-            ](
-                sec_def,
-                0,
-                slot_start,
-                sec_def.concrete01_padded_count,
-                mat_def,
-                eps0,
-                kappa_y,
-                kappa_z,
-                axial_force,
-                moment_y,
-                moment_z,
-                k11,
-                k12,
-                k13,
-                k22,
-                k23,
-                k33,
-            )
-        else:
-            for g in range(len(sec_def.concrete01_group_offsets)):
-                var g_off = sec_def.concrete01_group_offsets[g]
-                var mat_def = sec_def.concrete01_group_mat_defs[g].params()
+            comptime if fuse_commit:
+                _fiber_section3d_runtime_commit_and_eval_concrete01_group_simd[
+                    FLOAT64_REDUCTION_WIDTH, track_energy
+                ](
+                    sec_def,
+                    0,
+                    slot_start,
+                    sec_def.concrete01_padded_count,
+                    mat_def,
+                    comm_eps0,
+                    comm_kappa_y,
+                    comm_kappa_z,
+                    eps0,
+                    kappa_y,
+                    kappa_z,
+                    axial_force,
+                    moment_y,
+                    moment_z,
+                    k11,
+                    k12,
+                    k13,
+                    k22,
+                    k23,
+                    k33,
+                )
+            else:
                 _fiber_section3d_runtime_apply_concrete01_group_simd[
                     FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
                 ](
                     sec_def,
-                    g_off,
-                    slot_start + g_off,
-                    sec_def.concrete01_group_padded_counts[g],
+                    0,
+                    slot_start,
+                    sec_def.concrete01_padded_count,
                     mat_def,
                     eps0,
                     kappa_y,
@@ -3866,6 +4385,57 @@ def _fiber_section3d_evaluate_indexed_trial[
                     k23,
                     k33,
                 )
+        else:
+            for g in range(len(sec_def.concrete01_group_offsets)):
+                var g_off = sec_def.concrete01_group_offsets[g]
+                var mat_def = sec_def.concrete01_group_mat_defs[g].params()
+                comptime if fuse_commit:
+                    _fiber_section3d_runtime_commit_and_eval_concrete01_group_simd[
+                        FLOAT64_REDUCTION_WIDTH, track_energy
+                    ](
+                        sec_def,
+                        g_off,
+                        slot_start + g_off,
+                        sec_def.concrete01_group_padded_counts[g],
+                        mat_def,
+                        comm_eps0,
+                        comm_kappa_y,
+                        comm_kappa_z,
+                        eps0,
+                        kappa_y,
+                        kappa_z,
+                        axial_force,
+                        moment_y,
+                        moment_z,
+                        k11,
+                        k12,
+                        k13,
+                        k22,
+                        k23,
+                        k33,
+                    )
+                else:
+                    _fiber_section3d_runtime_apply_concrete01_group_simd[
+                        FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
+                    ](
+                        sec_def,
+                        g_off,
+                        slot_start + g_off,
+                        sec_def.concrete01_group_padded_counts[g],
+                        mat_def,
+                        eps0,
+                        kappa_y,
+                        kappa_z,
+                        axial_force,
+                        moment_y,
+                        moment_z,
+                        k11,
+                        k12,
+                        k13,
+                        k22,
+                        k23,
+                        k33,
+                    )
 
     if not commit_deferred and sec_def.steel01_padded_count > 0:
         var slot_start = inst * sec_def.steel01_instance_stride

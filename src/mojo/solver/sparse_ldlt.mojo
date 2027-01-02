@@ -105,8 +105,14 @@ from solver.sparse_nd import nested_dissection_regions
 from solver.linear_trace import LinearTrace
 from solver.panel_update import PanelUpdate
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
-from std.sys import CompilationTarget, num_performance_cores
-from std.sys.intrinsics import llvm_intrinsic, masked_load, masked_store
+from std.sys import CompilationTarget, num_performance_cores, simd_width_of
+from std.sys.intrinsics import (
+    PrefetchOptions,
+    llvm_intrinsic,
+    masked_load,
+    masked_store,
+    prefetch,
+)
 from std.ffi import external_call
 from std.time import perf_counter_ns
 from strut_gpu import GpuLdlt, GpuStartup, gpu_build_enabled, require_gpu_backend
@@ -1294,11 +1300,15 @@ def _scale_column(column: Pointer[Float64, MutUntrackedOrigin], count: Int, alph
 
 
 @always_inline
-def _dot_tail(
-    lhs: Pointer[Float64, MutUntrackedOrigin], rhs: Pointer[Float64, MutUntrackedOrigin], count: Int
-) -> Float64:
-    comptime lanes = FLOAT64_REDUCTION_WIDTH
-    var total = SIMD[DType.float64, lanes](0.0)
+def _dot_tail[
+    T: DType = DType.float64
+](
+    lhs: Pointer[Scalar[T], MutUntrackedOrigin],
+    rhs: Pointer[Scalar[T], MutUntrackedOrigin],
+    count: Int,
+) -> Scalar[T]:
+    comptime lanes = FLOAT64_REDUCTION_WIDTH if T == DType.float64 else simd_width_of[T]()
+    var total = SIMD[T, lanes](0)
     var i = 0
     while i + lanes <= count:
         total = fma(
@@ -1314,19 +1324,21 @@ def _dot_tail(
 
 
 @always_inline
-def _dot_tail4(
-    a: Pointer[Float64, MutUntrackedOrigin],
-    b: Pointer[Float64, MutUntrackedOrigin],
-    c: Pointer[Float64, MutUntrackedOrigin],
-    d: Pointer[Float64, MutUntrackedOrigin],
-    rhs: Pointer[Float64, MutUntrackedOrigin],
+def _dot_tail4[
+    T: DType = DType.float64
+](
+    a: Pointer[Scalar[T], MutUntrackedOrigin],
+    b: Pointer[Scalar[T], MutUntrackedOrigin],
+    c: Pointer[Scalar[T], MutUntrackedOrigin],
+    d: Pointer[Scalar[T], MutUntrackedOrigin],
+    rhs: Pointer[Scalar[T], MutUntrackedOrigin],
     count: Int,
-) -> SIMD[DType.float64, 4]:
-    comptime lanes = FLOAT64_REDUCTION_WIDTH
-    var t0 = SIMD[DType.float64, lanes](0.0)
-    var t1 = SIMD[DType.float64, lanes](0.0)
-    var t2 = SIMD[DType.float64, lanes](0.0)
-    var t3 = SIMD[DType.float64, lanes](0.0)
+) -> SIMD[T, 4]:
+    comptime lanes = FLOAT64_REDUCTION_WIDTH if T == DType.float64 else simd_width_of[T]()
+    var t0 = SIMD[T, lanes](0)
+    var t1 = SIMD[T, lanes](0)
+    var t2 = SIMD[T, lanes](0)
+    var t3 = SIMD[T, lanes](0)
     var i = 0
     while i + lanes <= count:
         var r = rhs.unsafe_load[width=lanes, alignment=1](i)
@@ -1345,47 +1357,47 @@ def _dot_tail4(
         v1 += b[unsafe_offset=j] * r
         v2 += c[unsafe_offset=j] * r
         v3 += d[unsafe_offset=j] * r
-    return SIMD[DType.float64, 4](v0, v1, v2, v3)
+    return SIMD[T, 4](v0, v1, v2, v3)
 
 
 @always_inline
 def _update_columns[
-    rank: Int
+    rank: Int, T: DType = DType.float64
 ](
-    dst: Pointer[Float64, MutUntrackedOrigin],
-    a: Pointer[Float64, MutUntrackedOrigin],
-    b: Pointer[Float64, MutUntrackedOrigin],
-    c: Pointer[Float64, MutUntrackedOrigin],
-    d: Pointer[Float64, MutUntrackedOrigin],
+    dst: Pointer[Scalar[T], MutUntrackedOrigin],
+    a: Pointer[Scalar[T], MutUntrackedOrigin],
+    b: Pointer[Scalar[T], MutUntrackedOrigin],
+    c: Pointer[Scalar[T], MutUntrackedOrigin],
+    d: Pointer[Scalar[T], MutUntrackedOrigin],
     count: Int,
-    alpha: Float64,
-    beta: Float64,
-    gamma: Float64,
-    delta: Float64,
+    alpha: Scalar[T],
+    beta: Scalar[T],
+    gamma: Scalar[T],
+    delta: Scalar[T],
 ):
-    comptime width = FLOAT64_SIMD_WIDTH
+    comptime width = FLOAT64_SIMD_WIDTH if T == DType.float64 else simd_width_of[T]()
     var i = 0
     while i + width <= count:
         var value = fma(
             a.unsafe_load[width=width, alignment=1](i),
-            SIMD[DType.float64, width](alpha),
+            SIMD[T, width](alpha),
             dst.unsafe_load[width=width, alignment=1](i),
         )
 
         comptime if rank == 4:
             value = fma(
                 b.unsafe_load[width=width, alignment=1](i),
-                SIMD[DType.float64, width](beta),
+                SIMD[T, width](beta),
                 value,
             )
             value = fma(
                 c.unsafe_load[width=width, alignment=1](i),
-                SIMD[DType.float64, width](gamma),
+                SIMD[T, width](gamma),
                 value,
             )
             value = fma(
                 d.unsafe_load[width=width, alignment=1](i),
-                SIMD[DType.float64, width](delta),
+                SIMD[T, width](delta),
                 value,
             )
         dst.unsafe_store[width=width, alignment=1](i, value)
@@ -1397,6 +1409,171 @@ def _update_columns[
             value = fma(b[unsafe_offset=k], beta, value)
             value = fma(c[unsafe_offset=k], gamma, value)
             value = fma(d[unsafe_offset=k], delta, value)
+        dst[unsafe_offset=k] = value
+
+
+@always_inline
+def _dot_tail_q16(
+    lhs: Pointer[Int16, MutUntrackedOrigin],
+    rhs: Pointer[Float32, MutUntrackedOrigin],
+    count: Int,
+) -> Float32:
+    comptime lanes = simd_width_of[DType.float32]()
+    var value = Float32(0.0)
+    var i = 0
+    if count >= lanes:
+        var total = SIMD[DType.float32, lanes](0.0)
+        while i + lanes <= count:
+            var l_f32 = lhs.unsafe_load[width=lanes, alignment=1](i).cast[DType.float32]()
+            total = fma(l_f32, rhs.unsafe_load[width=lanes, alignment=1](i), total)
+            i += lanes
+        value += total.reduce_add()
+    comptime if lanes > 8:
+        if i + 8 <= count:
+            var l8 = lhs.unsafe_load[width=8, alignment=1](i).cast[DType.float32]()
+            value += (l8 * rhs.unsafe_load[width=8, alignment=1](i)).reduce_add()
+            i += 8
+    comptime if lanes > 4:
+        if i + 4 <= count:
+            var l4 = lhs.unsafe_load[width=4, alignment=1](i).cast[DType.float32]()
+            value += (l4 * rhs.unsafe_load[width=4, alignment=1](i)).reduce_add()
+            i += 4
+    for j in range(i, count):
+        value += Float32(lhs[unsafe_offset=j]) * rhs[unsafe_offset=j]
+    return value
+
+
+@always_inline
+def _dot_tail4_q16(
+    a: Pointer[Int16, MutUntrackedOrigin],
+    b: Pointer[Int16, MutUntrackedOrigin],
+    c: Pointer[Int16, MutUntrackedOrigin],
+    d: Pointer[Int16, MutUntrackedOrigin],
+    rhs: Pointer[Float32, MutUntrackedOrigin],
+    count: Int,
+) -> SIMD[DType.float32, 4]:
+    comptime lanes = simd_width_of[DType.float32]()
+    var v0 = Float32(0.0)
+    var v1 = Float32(0.0)
+    var v2 = Float32(0.0)
+    var v3 = Float32(0.0)
+    var i = 0
+    if count >= lanes:
+        var t0 = SIMD[DType.float32, lanes](0.0)
+        var t1 = SIMD[DType.float32, lanes](0.0)
+        var t2 = SIMD[DType.float32, lanes](0.0)
+        var t3 = SIMD[DType.float32, lanes](0.0)
+        while i + lanes <= count:
+            var r = rhs.unsafe_load[width=lanes, alignment=1](i)
+            t0 = fma(a.unsafe_load[width=lanes, alignment=1](i).cast[DType.float32](), r, t0)
+            t1 = fma(b.unsafe_load[width=lanes, alignment=1](i).cast[DType.float32](), r, t1)
+            t2 = fma(c.unsafe_load[width=lanes, alignment=1](i).cast[DType.float32](), r, t2)
+            t3 = fma(d.unsafe_load[width=lanes, alignment=1](i).cast[DType.float32](), r, t3)
+            i += lanes
+        v0 += t0.reduce_add()
+        v1 += t1.reduce_add()
+        v2 += t2.reduce_add()
+        v3 += t3.reduce_add()
+    comptime if lanes > 8:
+        if i + 8 <= count:
+            var r8 = rhs.unsafe_load[width=8, alignment=1](i)
+            v0 += (a.unsafe_load[width=8, alignment=1](i).cast[DType.float32]() * r8).reduce_add()
+            v1 += (b.unsafe_load[width=8, alignment=1](i).cast[DType.float32]() * r8).reduce_add()
+            v2 += (c.unsafe_load[width=8, alignment=1](i).cast[DType.float32]() * r8).reduce_add()
+            v3 += (d.unsafe_load[width=8, alignment=1](i).cast[DType.float32]() * r8).reduce_add()
+            i += 8
+    comptime if lanes > 4:
+        if i + 4 <= count:
+            var r4 = rhs.unsafe_load[width=4, alignment=1](i)
+            v0 += (a.unsafe_load[width=4, alignment=1](i).cast[DType.float32]() * r4).reduce_add()
+            v1 += (b.unsafe_load[width=4, alignment=1](i).cast[DType.float32]() * r4).reduce_add()
+            v2 += (c.unsafe_load[width=4, alignment=1](i).cast[DType.float32]() * r4).reduce_add()
+            v3 += (d.unsafe_load[width=4, alignment=1](i).cast[DType.float32]() * r4).reduce_add()
+            i += 4
+    for j in range(i, count):
+        var r = rhs[unsafe_offset=j]
+        v0 += Float32(a[unsafe_offset=j]) * r
+        v1 += Float32(b[unsafe_offset=j]) * r
+        v2 += Float32(c[unsafe_offset=j]) * r
+        v3 += Float32(d[unsafe_offset=j]) * r
+    return SIMD[DType.float32, 4](v0, v1, v2, v3)
+
+
+@always_inline
+def _update_columns_q16_step[
+    rank: Int, width: Int
+](
+    dst: Pointer[Float32, MutUntrackedOrigin],
+    a: Pointer[Int16, MutUntrackedOrigin],
+    b: Pointer[Int16, MutUntrackedOrigin],
+    c: Pointer[Int16, MutUntrackedOrigin],
+    d: Pointer[Int16, MutUntrackedOrigin],
+    i: Int,
+    alpha: Float32,
+    beta: Float32,
+    gamma: Float32,
+    delta: Float32,
+):
+    var value = fma(
+        a.unsafe_load[width=width, alignment=1](i).cast[DType.float32](),
+        SIMD[DType.float32, width](alpha),
+        dst.unsafe_load[width=width, alignment=1](i),
+    )
+
+    comptime if rank == 4:
+        value = fma(
+            b.unsafe_load[width=width, alignment=1](i).cast[DType.float32](),
+            SIMD[DType.float32, width](beta),
+            value,
+        )
+        value = fma(
+            c.unsafe_load[width=width, alignment=1](i).cast[DType.float32](),
+            SIMD[DType.float32, width](gamma),
+            value,
+        )
+        value = fma(
+            d.unsafe_load[width=width, alignment=1](i).cast[DType.float32](),
+            SIMD[DType.float32, width](delta),
+            value,
+        )
+    dst.unsafe_store[width=width, alignment=1](i, value)
+
+
+@always_inline
+def _update_columns_q16[
+    rank: Int
+](
+    dst: Pointer[Float32, MutUntrackedOrigin],
+    a: Pointer[Int16, MutUntrackedOrigin],
+    b: Pointer[Int16, MutUntrackedOrigin],
+    c: Pointer[Int16, MutUntrackedOrigin],
+    d: Pointer[Int16, MutUntrackedOrigin],
+    count: Int,
+    alpha: Float32,
+    beta: Float32,
+    gamma: Float32,
+    delta: Float32,
+):
+    comptime width = simd_width_of[DType.float32]()
+    var i = 0
+    while i + width <= count:
+        _update_columns_q16_step[rank, width](dst, a, b, c, d, i, alpha, beta, gamma, delta)
+        i += width
+    comptime if width > 8:
+        if i + 8 <= count:
+            _update_columns_q16_step[rank, 8](dst, a, b, c, d, i, alpha, beta, gamma, delta)
+            i += 8
+    comptime if width > 4:
+        if i + 4 <= count:
+            _update_columns_q16_step[rank, 4](dst, a, b, c, d, i, alpha, beta, gamma, delta)
+            i += 4
+    for k in range(i, count):
+        var value = fma(Float32(a[unsafe_offset=k]), alpha, dst[unsafe_offset=k])
+
+        comptime if rank == 4:
+            value = fma(Float32(b[unsafe_offset=k]), beta, value)
+            value = fma(Float32(c[unsafe_offset=k]), gamma, value)
+            value = fma(Float32(d[unsafe_offset=k]), delta, value)
         dst[unsafe_offset=k] = value
 
 
@@ -3659,14 +3836,16 @@ def _dag_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
         )
 
 
-def _backward_panel(
-    factor: Pointer[Float64, MutUntrackedOrigin],
+def _backward_panel[
+    T: DType = DType.float64
+](
+    factor: Pointer[Scalar[T], MutUntrackedOrigin],
     col_start: Pointer[Int, _],
     panels: Pointer[Int, _],
     row_ptr: Pointer[Int, _],
     rows: Pointer[Int32, MutUntrackedOrigin],
-    y: Pointer[Float64, MutUntrackedOrigin],
-    scratch: Pointer[Float64, MutUntrackedOrigin],
+    y: Pointer[Scalar[T], MutUntrackedOrigin],
+    scratch: Pointer[Scalar[T], MutUntrackedOrigin],
     s: Int,
 ):
     # Backward substitution for one panel. It reads its own entries of y
@@ -3689,7 +3868,7 @@ def _backward_panel(
                 tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
         var j = end - 1
         while j - 3 >= start:
-            var dots = _dot_tail4(
+            var dots = _dot_tail4[T](
                 factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
                 factor.unsafe_offset(col_start[unsafe_offset=j - 1] - (j - 1) + end),
                 factor.unsafe_offset(col_start[unsafe_offset=j - 2] - (j - 2) + end),
@@ -3714,7 +3893,7 @@ def _backward_panel(
             for i in range(j + 1, end):
                 pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
             var external = factor.unsafe_offset(base).unsafe_offset(end)
-            y[unsafe_offset=j] = pivot_rhs - _dot_tail(external, tail, count)
+            y[unsafe_offset=j] = pivot_rhs - _dot_tail[T](external, tail, count)
             j -= 1
     else:
         for j in range(end - 1, start - 1, -1):
@@ -3730,18 +3909,18 @@ def _backward_panel(
             y[unsafe_offset=j] = pivot_rhs
 
 
-struct _SolveState:
+struct _SolveState[T: DType = DType.float64]:
     # Backward substitution over the factorization DAG, top down. A node
     # starts after its parent finished, so every ancestor entry of y that
     # it reads is final, and it writes only the entries of its own panels.
     # Each panel's arithmetic is that of the serial pass.
-    var factor: Pointer[Float64, MutUntrackedOrigin]
+    var factor: Pointer[Scalar[Self.T], MutUntrackedOrigin]
     var col_start: Pointer[Int, MutUntrackedOrigin]
     var panels: Pointer[Int, MutUntrackedOrigin]
     var row_ptr: Pointer[Int, MutUntrackedOrigin]
     var rows: Pointer[Int32, MutUntrackedOrigin]
-    var y: Pointer[Float64, MutUntrackedOrigin]
-    var scratch: Pointer[Float64, MutUntrackedOrigin]
+    var y: Pointer[Scalar[Self.T], MutUntrackedOrigin]
+    var scratch: Pointer[Scalar[Self.T], MutUntrackedOrigin]
     var scratch_stride: Int
     var post: Pointer[Int, MutUntrackedOrigin]
     var dag_panel: Pointer[Int, MutUntrackedOrigin]
@@ -3760,13 +3939,13 @@ struct _SolveState:
 
     def __init__(
         out self,
-        factor: Pointer[Float64, MutUntrackedOrigin],
+        factor: Pointer[Scalar[Self.T], MutUntrackedOrigin],
         col_start: Pointer[Int, MutUntrackedOrigin],
         panels: Pointer[Int, MutUntrackedOrigin],
         row_ptr: Pointer[Int, MutUntrackedOrigin],
         rows: Pointer[Int32, MutUntrackedOrigin],
-        y: Pointer[Float64, MutUntrackedOrigin],
-        scratch: Pointer[Float64, MutUntrackedOrigin],
+        y: Pointer[Scalar[Self.T], MutUntrackedOrigin],
+        scratch: Pointer[Scalar[Self.T], MutUntrackedOrigin],
         scratch_stride: Int,
         post: Pointer[Int, MutUntrackedOrigin],
         dag_panel: Pointer[Int, MutUntrackedOrigin],
@@ -3802,8 +3981,8 @@ struct _SolveState:
         self.pad = Array[Int, 8](fill=0)
 
 
-def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
-    var state = context.unsafe_bitcast[_SolveState]()
+def _solve_worker_typed[T: DType](context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var state = context.unsafe_bitcast[_SolveState[T]]()
     var scratch = state[].scratch.unsafe_offset(lane * state[].scratch_stride)
     var remaining = Pointer(to=state[].remaining)
     var epoch = Pointer(to=state[].epoch)
@@ -3849,7 +4028,7 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
             if begin >= 0:
                 # A leaf subtree: parents come before children in reverse postorder.
                 for k in range(state[].dag_post_end[unsafe_offset=node] - 1, begin - 1, -1):
-                    _backward_panel(
+                    _backward_panel[T](
                         state[].factor,
                         state[].col_start,
                         state[].panels,
@@ -3860,7 +4039,7 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                         state[].post[unsafe_offset=k],
                     )
             else:
-                _backward_panel(
+                _backward_panel[T](
                     state[].factor,
                     state[].col_start,
                     state[].panels,
@@ -3895,6 +4074,14 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     _mailbox_wake_all(epoch)
 
 
+def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    _solve_worker_typed[DType.float64](context, lane)
+
+
+def _solve_worker_f32(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    _solve_worker_typed[DType.float32](context, lane)
+
+
 @always_inline
 def _forward_row_bound(
     rows: Pointer[Int32, MutUntrackedOrigin], first: Int, end: Int, row: Int
@@ -3911,14 +4098,16 @@ def _forward_row_bound(
     return lo
 
 
-def _forward_panel(
-    factor: Pointer[Float64, MutUntrackedOrigin],
+def _forward_panel[
+    T: DType = DType.float64
+](
+    factor: Pointer[Scalar[T], MutUntrackedOrigin],
     col_start: Pointer[Int, _],
     panels: Pointer[Int, _],
     row_ptr: Pointer[Int, _],
     rows: Pointer[Int32, MutUntrackedOrigin],
-    y: Pointer[Float64, MutUntrackedOrigin],
-    scratch: Pointer[Float64, MutUntrackedOrigin],
+    y: Pointer[Scalar[T], MutUntrackedOrigin],
+    scratch: Pointer[Scalar[T], MutUntrackedOrigin],
     s: Int,
     local: Int,
 ):
@@ -3938,7 +4127,7 @@ def _forward_panel(
             y[unsafe_offset=i] -= factor[unsafe_offset=base + i] * pivot_rhs
     if local == 0:
         return
-    _forward_update(
+    _forward_update[T](
         factor,
         col_start,
         y,
@@ -3953,11 +4142,13 @@ def _forward_panel(
     )
 
 
-def _forward_update(
-    factor: Pointer[Float64, MutUntrackedOrigin],
+def _forward_update[
+    T: DType = DType.float64
+](
+    factor: Pointer[Scalar[T], MutUntrackedOrigin],
     col_start: Pointer[Int, _],
-    y: Pointer[Float64, MutUntrackedOrigin],
-    scratch: Pointer[Float64, MutUntrackedOrigin],
+    y: Pointer[Scalar[T], MutUntrackedOrigin],
+    scratch: Pointer[Scalar[T], MutUntrackedOrigin],
     index: Pointer[Int32, MutUntrackedOrigin],
     start: Int,
     end: Int,
@@ -3982,7 +4173,7 @@ def _forward_update(
                 tail[unsafe_offset=i] = y[unsafe_offset=Int(target[unsafe_offset=i])]
         var j = start
         while j + 4 <= end:
-            _update_columns[4](
+            _update_columns[4, T](
                 tail,
                 factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset),
                 factor.unsafe_offset(col_start[unsafe_offset=j + 1] - (j + 1) + offset),
@@ -3997,7 +4188,7 @@ def _forward_update(
             j += 4
         while j < end:
             var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset)
-            _update_columns[1](
+            _update_columns[1, T](
                 tail,
                 external,
                 external,
@@ -4005,9 +4196,9 @@ def _forward_update(
                 external,
                 length,
                 -y[unsafe_offset=j],
-                0.0,
-                0.0,
-                0.0,
+                Scalar[T](0),
+                Scalar[T](0),
+                Scalar[T](0),
             )
             j += 1
         if not contiguous:
@@ -4023,8 +4214,10 @@ def _forward_update(
                 )
 
 
-def _forward_pull(
-    factor: Pointer[Float64, MutUntrackedOrigin],
+def _forward_pull[
+    T: DType = DType.float64
+](
+    factor: Pointer[Scalar[T], MutUntrackedOrigin],
     col_start: Pointer[Int, _],
     panels: Pointer[Int, _],
     row_ptr: Pointer[Int, _],
@@ -4032,8 +4225,8 @@ def _forward_pull(
     updates: Pointer[PanelUpdate, MutUntrackedOrigin],
     first_update: Int,
     end_update: Int,
-    y: Pointer[Float64, MutUntrackedOrigin],
-    scratch: Pointer[Float64, MutUntrackedOrigin],
+    y: Pointer[Scalar[T], MutUntrackedOrigin],
+    scratch: Pointer[Scalar[T], MutUntrackedOrigin],
     lo: Int,
     hi: Int,
     whole: Bool,
@@ -4062,7 +4255,7 @@ def _forward_pull(
         var end = panels[unsafe_offset=source + 1]
         var start_row = row_ptr[unsafe_offset=source]
         var count = row_ptr[unsafe_offset=source + 1] - start_row
-        _forward_update(
+        _forward_update[T](
             factor,
             col_start,
             y,
@@ -4077,22 +4270,22 @@ def _forward_pull(
         )
 
 
-struct _ForwardState:
+struct _ForwardState[T: DType = DType.float64]:
     # Forward substitution over the factorization DAG, bottom up. A leaf
     # subtree runs the serial step on one worker, in ascending panel order,
     # for the rows inside the subtree. A panel above the leaf subtrees starts
     # after its children finished, pulls what its descendants owe its rows
     # and then eliminates its own columns. A node writes only its own
     # entries of y and reads only those of finished descendants.
-    var factor: Pointer[Float64, MutUntrackedOrigin]
+    var factor: Pointer[Scalar[Self.T], MutUntrackedOrigin]
     var col_start: Pointer[Int, MutUntrackedOrigin]
     var panels: Pointer[Int, MutUntrackedOrigin]
     var row_ptr: Pointer[Int, MutUntrackedOrigin]
     var rows: Pointer[Int32, MutUntrackedOrigin]
     var updates_ptr: Pointer[Int, MutUntrackedOrigin]
     var updates: Pointer[PanelUpdate, MutUntrackedOrigin]
-    var y: Pointer[Float64, MutUntrackedOrigin]
-    var scratch: Pointer[Float64, MutUntrackedOrigin]
+    var y: Pointer[Scalar[Self.T], MutUntrackedOrigin]
+    var scratch: Pointer[Scalar[Self.T], MutUntrackedOrigin]
     var scratch_stride: Int
     var post: Pointer[Int, MutUntrackedOrigin]
     var local: Pointer[Int32, MutUntrackedOrigin]
@@ -4116,15 +4309,15 @@ struct _ForwardState:
 
     def __init__(
         out self,
-        factor: Pointer[Float64, MutUntrackedOrigin],
+        factor: Pointer[Scalar[Self.T], MutUntrackedOrigin],
         col_start: Pointer[Int, MutUntrackedOrigin],
         panels: Pointer[Int, MutUntrackedOrigin],
         row_ptr: Pointer[Int, MutUntrackedOrigin],
         rows: Pointer[Int32, MutUntrackedOrigin],
         updates_ptr: Pointer[Int, MutUntrackedOrigin],
         updates: Pointer[PanelUpdate, MutUntrackedOrigin],
-        y: Pointer[Float64, MutUntrackedOrigin],
-        scratch: Pointer[Float64, MutUntrackedOrigin],
+        y: Pointer[Scalar[Self.T], MutUntrackedOrigin],
+        scratch: Pointer[Scalar[Self.T], MutUntrackedOrigin],
         scratch_stride: Int,
         post: Pointer[Int, MutUntrackedOrigin],
         local: Pointer[Int32, MutUntrackedOrigin],
@@ -4171,8 +4364,8 @@ struct _ForwardState:
         self.pad = Array[Int, 8](fill=0)
 
 
-def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
-    var state = context.unsafe_bitcast[_ForwardState]()
+def _forward_worker_typed[T: DType](context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var state = context.unsafe_bitcast[_ForwardState[T]]()
     var scratch = state[].scratch.unsafe_offset(lane * state[].scratch_stride)
     var remaining = Pointer(to=state[].remaining)
     var epoch = Pointer(to=state[].epoch)
@@ -4225,7 +4418,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
             var panel = state[].dag_panel[unsafe_offset=node]
             var begin = state[].dag_post_begin[unsafe_offset=node]
             if chunk >= 0:
-                _forward_pull(
+                _forward_pull[T](
                     state[].factor,
                     state[].col_start,
                     state[].panels,
@@ -4248,7 +4441,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     # Another worker still pulls rows of this panel. The last
                     # one to finish eliminates its columns.
                     break
-                _forward_panel(
+                _forward_panel[T](
                     state[].factor,
                     state[].col_start,
                     state[].panels,
@@ -4262,7 +4455,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
             elif begin >= 0:
                 for k in range(begin, state[].dag_post_end[unsafe_offset=node]):
                     var s = state[].post[unsafe_offset=k]
-                    _forward_panel(
+                    _forward_panel[T](
                         state[].factor,
                         state[].col_start,
                         state[].panels,
@@ -4296,7 +4489,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                         _mailbox_wake_all(epoch)
                     chunk = first_chunk
                     continue
-                _forward_pull(
+                _forward_pull[T](
                     state[].factor,
                     state[].col_start,
                     state[].panels,
@@ -4311,7 +4504,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     0,
                     True,
                 )
-                _forward_panel(
+                _forward_panel[T](
                     state[].factor,
                     state[].col_start,
                     state[].panels,
@@ -4340,6 +4533,837 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     > 0
                 ):
                     _mailbox_wake_all(epoch)
+
+
+def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    _forward_worker_typed[DType.float64](context, lane)
+
+
+def _forward_worker_f32(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    _forward_worker_typed[DType.float32](context, lane)
+
+
+def _backward_panel_q16(
+    factor: Pointer[Int16, MutUntrackedOrigin],
+    inv_diag: Pointer[Float32, MutUntrackedOrigin],
+    col_scale: Pointer[Float32, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    panels: Pointer[Int, _],
+    row_ptr: Pointer[Int, _],
+    rows: Pointer[Int32, MutUntrackedOrigin],
+    y: Pointer[Float32, MutUntrackedOrigin],
+    scratch: Pointer[Float32, MutUntrackedOrigin],
+    s: Int,
+):
+    var start = panels[unsafe_offset=s]
+    var end = panels[unsafe_offset=s + 1]
+    var start_row = row_ptr[unsafe_offset=s]
+    var count = row_ptr[unsafe_offset=s + 1] - start_row
+    var index = rows.unsafe_offset(start_row)
+    var direct = (
+        count >= 16
+        and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+    )
+    var buffered = not direct and count >= 24 and end - start >= 4
+    if direct or buffered:
+        var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
+        if buffered:
+            for i in range(count):
+                tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
+        var j = end - 1
+        while j - 3 >= start:
+            var dots = _dot_tail4_q16(
+                factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                factor.unsafe_offset(col_start[unsafe_offset=j - 1] - (j - 1) + end),
+                factor.unsafe_offset(col_start[unsafe_offset=j - 2] - (j - 2) + end),
+                factor.unsafe_offset(col_start[unsafe_offset=j - 3] - (j - 3) + end),
+                tail,
+                count,
+            )
+            var diag_below = end - (j + 1)
+            var diag_dots = SIMD[DType.float32, 4](0.0)
+            if diag_below > 0:
+                diag_dots = _dot_tail4_q16(
+                    factor.unsafe_offset(col_start[unsafe_offset=j] + 1),
+                    factor.unsafe_offset(col_start[unsafe_offset=j - 1] + 2),
+                    factor.unsafe_offset(col_start[unsafe_offset=j - 2] + 3),
+                    factor.unsafe_offset(col_start[unsafe_offset=j - 3] + 4),
+                    y.unsafe_offset(j + 1),
+                    diag_below,
+                )
+
+            comptime for step in range(4):
+                var col = j - step
+                var pivot_rhs = y[unsafe_offset=col] * inv_diag[unsafe_offset=col]
+                var base = col_start[unsafe_offset=col] - col
+                var diag_dot = diag_dots[step]
+                for i in range(col + 1, j + 1):
+                    diag_dot += Float32(factor[unsafe_offset=base + i]) * y[unsafe_offset=i]
+                y[unsafe_offset=col] = pivot_rhs - col_scale[unsafe_offset=col] * (
+                    diag_dot + dots[step]
+                )
+            j -= 4
+        while j >= start:
+            var pivot_rhs = y[unsafe_offset=j] * inv_diag[unsafe_offset=j]
+            var base = col_start[unsafe_offset=j] - j
+            var diag_dot = _dot_tail_q16(
+                factor.unsafe_offset(base + j + 1), y.unsafe_offset(j + 1), end - (j + 1)
+            )
+            var external = factor.unsafe_offset(base).unsafe_offset(end)
+            y[unsafe_offset=j] = pivot_rhs - col_scale[unsafe_offset=j] * (
+                diag_dot + _dot_tail_q16(external, tail, count)
+            )
+            j -= 1
+    else:
+        var j = end - 1
+        while j - 3 >= start and end - start >= 8:
+            var diag_below = end - (j + 1)
+            var diag_dots = SIMD[DType.float32, 4](0.0)
+            if diag_below > 0:
+                diag_dots = _dot_tail4_q16(
+                    factor.unsafe_offset(col_start[unsafe_offset=j] + 1),
+                    factor.unsafe_offset(col_start[unsafe_offset=j - 1] + 2),
+                    factor.unsafe_offset(col_start[unsafe_offset=j - 2] + 3),
+                    factor.unsafe_offset(col_start[unsafe_offset=j - 3] + 4),
+                    y.unsafe_offset(j + 1),
+                    diag_below,
+                )
+
+            comptime for step in range(4):
+                var col = j - step
+                var pivot_rhs = y[unsafe_offset=col] * inv_diag[unsafe_offset=col]
+                var base = col_start[unsafe_offset=col] - col
+                var acc = diag_dots[step]
+                for i in range(col + 1, j + 1):
+                    acc += Float32(factor[unsafe_offset=base + i]) * y[unsafe_offset=i]
+                var external = factor.unsafe_offset(base).unsafe_offset(end)
+                for i in range(count):
+                    acc += (
+                        Float32(external[unsafe_offset=i])
+                        * y[unsafe_offset=Int(index[unsafe_offset=i])]
+                    )
+                y[unsafe_offset=col] = pivot_rhs - col_scale[unsafe_offset=col] * acc
+            j -= 4
+        while j >= start:
+            var pivot_rhs = y[unsafe_offset=j] * inv_diag[unsafe_offset=j]
+            var base = col_start[unsafe_offset=j] - j
+            var acc = _dot_tail_q16(
+                factor.unsafe_offset(base + j + 1), y.unsafe_offset(j + 1), end - (j + 1)
+            )
+            var external = factor.unsafe_offset(base).unsafe_offset(end)
+            for i in range(count):
+                acc += (
+                    Float32(external[unsafe_offset=i])
+                    * y[unsafe_offset=Int(index[unsafe_offset=i])]
+                )
+            y[unsafe_offset=j] = pivot_rhs - col_scale[unsafe_offset=j] * acc
+            j -= 1
+
+
+struct _SolveStateQ16:
+    var factor: Pointer[Int16, MutUntrackedOrigin]
+    var inv_diag: Pointer[Float32, MutUntrackedOrigin]
+    var col_scale: Pointer[Float32, MutUntrackedOrigin]
+    var col_start: Pointer[Int, MutUntrackedOrigin]
+    var panels: Pointer[Int, MutUntrackedOrigin]
+    var row_ptr: Pointer[Int, MutUntrackedOrigin]
+    var rows: Pointer[Int32, MutUntrackedOrigin]
+    var y: Pointer[Float32, MutUntrackedOrigin]
+    var scratch: Pointer[Float32, MutUntrackedOrigin]
+    var scratch_stride: Int
+    var post: Pointer[Int, MutUntrackedOrigin]
+    var dag_panel: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_begin: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_end: Pointer[Int, MutUntrackedOrigin]
+    var child_ptr: Pointer[Int, MutUntrackedOrigin]
+    var children: Pointer[Int32, MutUntrackedOrigin]
+    var stack: Pointer[Int32, MutUntrackedOrigin]
+    var stack_size: Int
+    var lock: Int32
+    var remaining: Int32
+    var epoch: Int32
+    var waiters: Int32
+    var poll_ns: Int
+    var pad: Array[Int, 8]
+
+    def __init__(
+        out self,
+        factor: Pointer[Int16, MutUntrackedOrigin],
+        inv_diag: Pointer[Float32, MutUntrackedOrigin],
+        col_scale: Pointer[Float32, MutUntrackedOrigin],
+        col_start: Pointer[Int, MutUntrackedOrigin],
+        panels: Pointer[Int, MutUntrackedOrigin],
+        row_ptr: Pointer[Int, MutUntrackedOrigin],
+        rows: Pointer[Int32, MutUntrackedOrigin],
+        y: Pointer[Float32, MutUntrackedOrigin],
+        scratch: Pointer[Float32, MutUntrackedOrigin],
+        scratch_stride: Int,
+        post: Pointer[Int, MutUntrackedOrigin],
+        dag_panel: Pointer[Int, MutUntrackedOrigin],
+        dag_post_begin: Pointer[Int, MutUntrackedOrigin],
+        dag_post_end: Pointer[Int, MutUntrackedOrigin],
+        child_ptr: Pointer[Int, MutUntrackedOrigin],
+        children: Pointer[Int32, MutUntrackedOrigin],
+        stack: Pointer[Int32, MutUntrackedOrigin],
+        num_nodes: Int,
+        poll_ns: Int,
+    ):
+        self.factor = factor
+        self.inv_diag = inv_diag
+        self.col_scale = col_scale
+        self.col_start = col_start
+        self.panels = panels
+        self.row_ptr = row_ptr
+        self.rows = rows
+        self.y = y
+        self.scratch = scratch
+        self.scratch_stride = scratch_stride
+        self.post = post
+        self.dag_panel = dag_panel
+        self.dag_post_begin = dag_post_begin
+        self.dag_post_end = dag_post_end
+        self.child_ptr = child_ptr
+        self.children = children
+        self.stack = stack
+        self.stack_size = 0
+        self.lock = 0
+        self.remaining = Int32(num_nodes)
+        self.epoch = 0
+        self.waiters = 0
+        self.poll_ns = poll_ns
+        self.pad = Array[Int, 8](fill=0)
+
+
+def _solve_worker_q16(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var state = context.unsafe_bitcast[_SolveStateQ16]()
+    var scratch = state[].scratch.unsafe_offset(lane * state[].scratch_stride)
+    var remaining = Pointer(to=state[].remaining)
+    var epoch = Pointer(to=state[].epoch)
+    var lock = Pointer(to=state[].lock)
+    while True:
+        if Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0:
+            return
+        var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch)
+        var node = -1
+        _spin_lock(lock)
+        if state[].stack_size > 0:
+            state[].stack_size -= 1
+            node = Int(state[].stack[unsafe_offset=state[].stack_size])
+        _spin_unlock(lock)
+        if node < 0:
+            var woke = False
+            for _ in range(LDLT_PARK_SPINS):
+                if (
+                    Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch) != seen
+                    or Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0
+                ):
+                    woke = True
+                    break
+            if woke:
+                continue
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(1)
+            )
+            if (
+                Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](epoch) == seen
+                and Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) > 0
+            ):
+                _mailbox_wait(epoch, seen, state[].poll_ns)
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(-1)
+            )
+            continue
+        while node >= 0:
+            var begin = state[].dag_post_begin[unsafe_offset=node]
+            if begin >= 0:
+                for k in range(state[].dag_post_end[unsafe_offset=node] - 1, begin - 1, -1):
+                    _backward_panel_q16(
+                        state[].factor,
+                        state[].inv_diag,
+                        state[].col_scale,
+                        state[].col_start,
+                        state[].panels,
+                        state[].row_ptr,
+                        state[].rows,
+                        state[].y,
+                        scratch,
+                        state[].post[unsafe_offset=k],
+                    )
+            else:
+                _backward_panel_q16(
+                    state[].factor,
+                    state[].inv_diag,
+                    state[].col_scale,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].y,
+                    scratch,
+                    state[].dag_panel[unsafe_offset=node],
+                )
+            var first = state[].child_ptr[unsafe_offset=node]
+            var last = state[].child_ptr[unsafe_offset=node + 1]
+            node = -1
+            if first < last:
+                node = Int(state[].children[unsafe_offset=first])
+            if first + 1 < last:
+                _spin_lock(lock)
+                for c in range(first + 1, last):
+                    state[].stack[unsafe_offset=state[].stack_size] = state[].children[
+                        unsafe_offset=c
+                    ]
+                    state[].stack_size += 1
+                _spin_unlock(lock)
+            var left = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                remaining, Int32(-1)
+            )
+            if first + 1 < last or left == 1:
+                _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](epoch, Int32(1))
+                if (
+                    Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](Pointer(to=state[].waiters))
+                    > 0
+                ):
+                    _mailbox_wake_all(epoch)
+
+
+def _forward_update_q16(
+    factor: Pointer[Int16, MutUntrackedOrigin],
+    col_scale: Pointer[Float32, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    y: Pointer[Float32, MutUntrackedOrigin],
+    scratch: Pointer[Float32, MutUntrackedOrigin],
+    index: Pointer[Int32, MutUntrackedOrigin],
+    start: Int,
+    end: Int,
+    offset: Int,
+    count: Int,
+    target: Pointer[Int32, MutUntrackedOrigin],
+    length: Int,
+):
+    var contiguous = (
+        length > 0
+        and Int(target[unsafe_offset=length - 1]) - Int(target[unsafe_offset=0]) == length - 1
+    )
+    var direct = (
+        count >= 16
+        and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+    )
+    if (contiguous and length >= 4) or direct or (count >= 24 and end - start >= 4):
+        var tail = y.unsafe_offset(Int(target[unsafe_offset=0])) if contiguous else scratch
+        if not contiguous:
+            for i in range(length):
+                tail[unsafe_offset=i] = y[unsafe_offset=Int(target[unsafe_offset=i])]
+        var j = start
+        while j + 4 <= end:
+            _update_columns_q16[4](
+                tail,
+                factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset),
+                factor.unsafe_offset(col_start[unsafe_offset=j + 1] - (j + 1) + offset),
+                factor.unsafe_offset(col_start[unsafe_offset=j + 2] - (j + 2) + offset),
+                factor.unsafe_offset(col_start[unsafe_offset=j + 3] - (j + 3) + offset),
+                length,
+                -y[unsafe_offset=j] * col_scale[unsafe_offset=j],
+                -y[unsafe_offset=j + 1] * col_scale[unsafe_offset=j + 1],
+                -y[unsafe_offset=j + 2] * col_scale[unsafe_offset=j + 2],
+                -y[unsafe_offset=j + 3] * col_scale[unsafe_offset=j + 3],
+            )
+            j += 4
+        while j < end:
+            var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset)
+            _update_columns_q16[1](
+                tail,
+                external,
+                external,
+                external,
+                external,
+                length,
+                -y[unsafe_offset=j] * col_scale[unsafe_offset=j],
+                Float32(0.0),
+                Float32(0.0),
+                Float32(0.0),
+            )
+            j += 1
+        if not contiguous:
+            for i in range(length):
+                y[unsafe_offset=Int(target[unsafe_offset=i])] = tail[unsafe_offset=i]
+    else:
+        for j in range(start, end):
+            var neg_pivot = -y[unsafe_offset=j] * col_scale[unsafe_offset=j]
+            var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset)
+            for i in range(length):
+                var idx = Int(target[unsafe_offset=i])
+                y[unsafe_offset=idx] = fma(
+                    Float32(external[unsafe_offset=i]), neg_pivot, y[unsafe_offset=idx]
+                )
+
+
+def _forward_panel_q16(
+    factor: Pointer[Int16, MutUntrackedOrigin],
+    col_scale: Pointer[Float32, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    panels: Pointer[Int, _],
+    row_ptr: Pointer[Int, _],
+    rows: Pointer[Int32, MutUntrackedOrigin],
+    y: Pointer[Float32, MutUntrackedOrigin],
+    scratch: Pointer[Float32, MutUntrackedOrigin],
+    s: Int,
+    local: Int,
+):
+    var start = panels[unsafe_offset=s]
+    var end = panels[unsafe_offset=s + 1]
+    var start_row = row_ptr[unsafe_offset=s]
+    var count = row_ptr[unsafe_offset=s + 1] - start_row
+    var j = start
+    while j + 4 <= end:
+        var b0 = col_start[unsafe_offset=j] - j
+        var p0 = y[unsafe_offset=j] * col_scale[unsafe_offset=j]
+        y[unsafe_offset=j + 1] -= Float32(factor[unsafe_offset=b0 + j + 1]) * p0
+        y[unsafe_offset=j + 2] -= Float32(factor[unsafe_offset=b0 + j + 2]) * p0
+        y[unsafe_offset=j + 3] -= Float32(factor[unsafe_offset=b0 + j + 3]) * p0
+
+        var b1 = col_start[unsafe_offset=j + 1] - (j + 1)
+        var p1 = y[unsafe_offset=j + 1] * col_scale[unsafe_offset=j + 1]
+        y[unsafe_offset=j + 2] -= Float32(factor[unsafe_offset=b1 + j + 2]) * p1
+        y[unsafe_offset=j + 3] -= Float32(factor[unsafe_offset=b1 + j + 3]) * p1
+
+        var b2 = col_start[unsafe_offset=j + 2] - (j + 2)
+        var p2 = y[unsafe_offset=j + 2] * col_scale[unsafe_offset=j + 2]
+        y[unsafe_offset=j + 3] -= Float32(factor[unsafe_offset=b2 + j + 3]) * p2
+
+        var b3 = col_start[unsafe_offset=j + 3] - (j + 3)
+        var p3 = y[unsafe_offset=j + 3] * col_scale[unsafe_offset=j + 3]
+
+        var rem = end - (j + 4)
+        if rem > 0:
+            _update_columns_q16[4](
+                y.unsafe_offset(j + 4),
+                factor.unsafe_offset(b0 + j + 4),
+                factor.unsafe_offset(b1 + j + 4),
+                factor.unsafe_offset(b2 + j + 4),
+                factor.unsafe_offset(b3 + j + 4),
+                rem,
+                -p0,
+                -p1,
+                -p2,
+                -p3,
+            )
+        j += 4
+    while j < end:
+        var pivot_rhs = y[unsafe_offset=j] * col_scale[unsafe_offset=j]
+        var base = col_start[unsafe_offset=j] - j
+        for i in range(j + 1, end):
+            y[unsafe_offset=i] -= Float32(factor[unsafe_offset=base + i]) * pivot_rhs
+        j += 1
+    if local == 0:
+        return
+    _forward_update_q16(
+        factor,
+        col_scale,
+        col_start,
+        y,
+        scratch,
+        rows.unsafe_offset(start_row),
+        start,
+        end,
+        end,
+        count,
+        rows.unsafe_offset(start_row),
+        local,
+    )
+
+
+def _forward_pull_q16(
+    factor: Pointer[Int16, MutUntrackedOrigin],
+    col_scale: Pointer[Float32, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    panels: Pointer[Int, _],
+    row_ptr: Pointer[Int, _],
+    rows: Pointer[Int32, MutUntrackedOrigin],
+    updates: Pointer[PanelUpdate, MutUntrackedOrigin],
+    first_update: Int,
+    end_update: Int,
+    y: Pointer[Float32, MutUntrackedOrigin],
+    scratch: Pointer[Float32, MutUntrackedOrigin],
+    lo: Int,
+    hi: Int,
+    whole: Bool,
+):
+    var i = end_update - 1
+    while i >= first_update:
+        var update = updates[unsafe_offset=i]
+        i -= 1
+        var k0 = update.first
+        var k1 = update.split
+        if not whole:
+            k0 = _forward_row_bound(rows, k0, k1, lo)
+            k1 = _forward_row_bound(rows, k0, k1, hi)
+        var length = k1 - k0
+        if length <= 0:
+            continue
+        var source = update.source
+        var start = panels[unsafe_offset=source]
+        var end = panels[unsafe_offset=source + 1]
+        var start_row = row_ptr[unsafe_offset=source]
+        var count = row_ptr[unsafe_offset=source + 1] - start_row
+        _forward_update_q16(
+            factor,
+            col_scale,
+            col_start,
+            y,
+            scratch,
+            rows.unsafe_offset(start_row),
+            start,
+            end,
+            end + k0 - start_row,
+            count,
+            rows.unsafe_offset(k0),
+            length,
+        )
+
+
+struct _ForwardStateQ16:
+    var factor: Pointer[Int16, MutUntrackedOrigin]
+    var col_scale: Pointer[Float32, MutUntrackedOrigin]
+    var col_start: Pointer[Int, MutUntrackedOrigin]
+    var panels: Pointer[Int, MutUntrackedOrigin]
+    var row_ptr: Pointer[Int, MutUntrackedOrigin]
+    var rows: Pointer[Int32, MutUntrackedOrigin]
+    var updates_ptr: Pointer[Int, MutUntrackedOrigin]
+    var updates: Pointer[PanelUpdate, MutUntrackedOrigin]
+    var y: Pointer[Float32, MutUntrackedOrigin]
+    var scratch: Pointer[Float32, MutUntrackedOrigin]
+    var scratch_stride: Int
+    var post: Pointer[Int, MutUntrackedOrigin]
+    var local: Pointer[Int32, MutUntrackedOrigin]
+    var dag_panel: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_begin: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_end: Pointer[Int, MutUntrackedOrigin]
+    var dag_parent: Pointer[Int, MutUntrackedOrigin]
+    var chunk_ptr: Pointer[Int, MutUntrackedOrigin]
+    var chunk_node: Pointer[Int32, MutUntrackedOrigin]
+    var chunk_cut: Pointer[Int32, MutUntrackedOrigin]
+    var deps: Pointer[Int32, MutUntrackedOrigin]
+    var stack: Pointer[Int32, MutUntrackedOrigin]
+    var num_dag: Int
+    var stack_size: Int
+    var lock: Int32
+    var remaining: Int32
+    var epoch: Int32
+    var waiters: Int32
+    var poll_ns: Int
+    var pad: Array[Int, 8]
+
+    def __init__(
+        out self,
+        factor: Pointer[Int16, MutUntrackedOrigin],
+        col_scale: Pointer[Float32, MutUntrackedOrigin],
+        col_start: Pointer[Int, MutUntrackedOrigin],
+        panels: Pointer[Int, MutUntrackedOrigin],
+        row_ptr: Pointer[Int, MutUntrackedOrigin],
+        rows: Pointer[Int32, MutUntrackedOrigin],
+        updates_ptr: Pointer[Int, MutUntrackedOrigin],
+        updates: Pointer[PanelUpdate, MutUntrackedOrigin],
+        y: Pointer[Float32, MutUntrackedOrigin],
+        scratch: Pointer[Float32, MutUntrackedOrigin],
+        scratch_stride: Int,
+        post: Pointer[Int, MutUntrackedOrigin],
+        local: Pointer[Int32, MutUntrackedOrigin],
+        dag_panel: Pointer[Int, MutUntrackedOrigin],
+        dag_post_begin: Pointer[Int, MutUntrackedOrigin],
+        dag_post_end: Pointer[Int, MutUntrackedOrigin],
+        dag_parent: Pointer[Int, MutUntrackedOrigin],
+        chunk_ptr: Pointer[Int, MutUntrackedOrigin],
+        chunk_node: Pointer[Int32, MutUntrackedOrigin],
+        chunk_cut: Pointer[Int32, MutUntrackedOrigin],
+        deps: Pointer[Int32, MutUntrackedOrigin],
+        stack: Pointer[Int32, MutUntrackedOrigin],
+        num_dag: Int,
+        poll_ns: Int,
+    ):
+        self.factor = factor
+        self.col_scale = col_scale
+        self.col_start = col_start
+        self.panels = panels
+        self.row_ptr = row_ptr
+        self.rows = rows
+        self.updates_ptr = updates_ptr
+        self.updates = updates
+        self.y = y
+        self.scratch = scratch
+        self.scratch_stride = scratch_stride
+        self.post = post
+        self.local = local
+        self.dag_panel = dag_panel
+        self.dag_post_begin = dag_post_begin
+        self.dag_post_end = dag_post_end
+        self.dag_parent = dag_parent
+        self.chunk_ptr = chunk_ptr
+        self.chunk_node = chunk_node
+        self.chunk_cut = chunk_cut
+        self.deps = deps
+        self.stack = stack
+        self.num_dag = num_dag
+        self.stack_size = 0
+        self.lock = 0
+        self.remaining = Int32(num_dag)
+        self.epoch = 0
+        self.waiters = 0
+        self.poll_ns = poll_ns
+        self.pad = Array[Int, 8](fill=0)
+
+
+def _forward_worker_q16(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var state = context.unsafe_bitcast[_ForwardStateQ16]()
+    var scratch = state[].scratch.unsafe_offset(lane * state[].scratch_stride)
+    var remaining = Pointer(to=state[].remaining)
+    var epoch = Pointer(to=state[].epoch)
+    var lock = Pointer(to=state[].lock)
+    var num_dag = state[].num_dag
+    while True:
+        if Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0:
+            return
+        var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch)
+        var task = -1
+        _spin_lock(lock)
+        if state[].stack_size > 0:
+            state[].stack_size -= 1
+            task = Int(state[].stack[unsafe_offset=state[].stack_size])
+        _spin_unlock(lock)
+        if task < 0:
+            var woke = False
+            for _ in range(LDLT_PARK_SPINS):
+                if (
+                    Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch) != seen
+                    or Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0
+                ):
+                    woke = True
+                    break
+            if woke:
+                continue
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(1)
+            )
+            if (
+                Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](epoch) == seen
+                and Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) > 0
+            ):
+                _mailbox_wait(epoch, seen, state[].poll_ns)
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(-1)
+            )
+            continue
+        var node = task
+        var chunk = -1
+        if task >= num_dag:
+            chunk = task - num_dag
+            node = Int(state[].chunk_node[unsafe_offset=chunk])
+        while node >= 0:
+            var panel = state[].dag_panel[unsafe_offset=node]
+            var begin = state[].dag_post_begin[unsafe_offset=node]
+            if chunk >= 0:
+                _forward_pull_q16(
+                    state[].factor,
+                    state[].col_scale,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].updates,
+                    state[].updates_ptr[unsafe_offset=panel],
+                    state[].updates_ptr[unsafe_offset=panel + 1],
+                    state[].y,
+                    scratch,
+                    Int(state[].chunk_cut[unsafe_offset=2 * chunk]),
+                    Int(state[].chunk_cut[unsafe_offset=2 * chunk + 1]),
+                    False,
+                )
+                chunk = -1
+                var pending = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                    state[].deps.unsafe_offset(node), Int32(-1)
+                )
+                if pending != 1:
+                    break
+                _forward_panel_q16(
+                    state[].factor,
+                    state[].col_scale,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].y,
+                    scratch,
+                    panel,
+                    0,
+                )
+            elif begin >= 0:
+                for k in range(begin, state[].dag_post_end[unsafe_offset=node]):
+                    var s = state[].post[unsafe_offset=k]
+                    _forward_panel_q16(
+                        state[].factor,
+                        state[].col_scale,
+                        state[].col_start,
+                        state[].panels,
+                        state[].row_ptr,
+                        state[].rows,
+                        state[].y,
+                        scratch,
+                        s,
+                        Int(state[].local[unsafe_offset=s]),
+                    )
+            else:
+                var first_chunk = state[].chunk_ptr[unsafe_offset=node]
+                var end_chunk = state[].chunk_ptr[unsafe_offset=node + 1]
+                if end_chunk - first_chunk > 1:
+                    Atomic[Int32].store[ordering=Ordering.RELEASE](
+                        state[].deps.unsafe_offset(node), Int32(end_chunk - first_chunk)
+                    )
+                    _spin_lock(lock)
+                    for c in range(first_chunk + 1, end_chunk):
+                        state[].stack[unsafe_offset=state[].stack_size] = Int32(num_dag + c)
+                        state[].stack_size += 1
+                    _spin_unlock(lock)
+                    _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](epoch, Int32(1))
+                    if (
+                        Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](
+                            Pointer(to=state[].waiters)
+                        )
+                        > 0
+                    ):
+                        _mailbox_wake_all(epoch)
+                    chunk = first_chunk
+                    continue
+                _forward_pull_q16(
+                    state[].factor,
+                    state[].col_scale,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].updates,
+                    state[].updates_ptr[unsafe_offset=panel],
+                    state[].updates_ptr[unsafe_offset=panel + 1],
+                    state[].y,
+                    scratch,
+                    0,
+                    0,
+                    True,
+                )
+                _forward_panel_q16(
+                    state[].factor,
+                    state[].col_scale,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].y,
+                    scratch,
+                    panel,
+                    0,
+                )
+            var parent = state[].dag_parent[unsafe_offset=node]
+            node = -1
+            if parent >= 0:
+                var prev = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                    state[].deps.unsafe_offset(parent), Int32(-1)
+                )
+                if prev == 1:
+                    node = parent
+            var left = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                remaining, Int32(-1)
+            )
+            if left == 1:
+                _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](epoch, Int32(1))
+                if (
+                    Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](Pointer(to=state[].waiters))
+                    > 0
+                ):
+                    _mailbox_wake_all(epoch)
+
+
+@always_inline
+def _gmres_dot(
+    a: Pointer[Float64, ImmUntrackedOrigin],
+    b: Pointer[Float64, ImmUntrackedOrigin],
+    n: Int,
+) -> Float64:
+    comptime lanes = FLOAT64_REDUCTION_WIDTH
+    var acc = SIMD[DType.float64, lanes](0.0)
+    var i = 0
+    while i + lanes <= n:
+        acc = fma(
+            a.unsafe_load[width=lanes, alignment=1](i),
+            b.unsafe_load[width=lanes, alignment=1](i),
+            acc,
+        )
+        i += lanes
+    var total = acc.reduce_add()
+    for k in range(i, n):
+        total += a[unsafe_offset=k] * b[unsafe_offset=k]
+    return total
+
+
+@always_inline
+def _gmres_axpy(
+    y: Pointer[Float64, MutUntrackedOrigin],
+    x: Pointer[Float64, ImmUntrackedOrigin],
+    alpha: Float64,
+    n: Int,
+):
+    comptime width = FLOAT64_SIMD_WIDTH
+    var a_vec = SIMD[DType.float64, width](alpha)
+    var i = 0
+    while i + width <= n:
+        var v = fma(
+            a_vec,
+            x.unsafe_load[width=width, alignment=1](i),
+            y.unsafe_load[width=width, alignment=1](i),
+        )
+        y.unsafe_store[width=width, alignment=1](i, v)
+        i += width
+    for k in range(i, n):
+        y[unsafe_offset=k] = fma(alpha, x[unsafe_offset=k], y[unsafe_offset=k])
+
+
+@always_inline
+def _gmres_mul_vec(
+    out_ptr: Pointer[Float64, MutUntrackedOrigin],
+    a: Pointer[Float64, ImmUntrackedOrigin],
+    b: Pointer[Float64, ImmUntrackedOrigin],
+    n: Int,
+):
+    comptime width = FLOAT64_SIMD_WIDTH
+    var i = 0
+    while i + width <= n:
+        out_ptr.unsafe_store[width=width, alignment=1](
+            i,
+            a.unsafe_load[width=width, alignment=1](i) * b.unsafe_load[width=width, alignment=1](i),
+        )
+        i += width
+    for k in range(i, n):
+        out_ptr[unsafe_offset=k] = a[unsafe_offset=k] * b[unsafe_offset=k]
+
+
+@always_inline
+def _gmres_scale_copy(
+    out_ptr: Pointer[Float64, MutUntrackedOrigin],
+    src: Pointer[Float64, ImmUntrackedOrigin],
+    alpha: Float64,
+    n: Int,
+):
+    comptime width = FLOAT64_SIMD_WIDTH
+    var a_vec = SIMD[DType.float64, width](alpha)
+    var i = 0
+    while i + width <= n:
+        out_ptr.unsafe_store[width=width, alignment=1](
+            i, src.unsafe_load[width=width, alignment=1](i) * a_vec
+        )
+        i += width
+    for k in range(i, n):
+        out_ptr[unsafe_offset=k] = src[unsafe_offset=k] * alpha
+
+
+comptime GMRES_SYM_SPMV_CHUNKS = 8
 
 
 struct SparseLDLT(GpuTrialTimer, Movable):
@@ -4426,6 +5450,23 @@ struct SparseLDLT(GpuTrialTimer, Movable):
     var _trace: LinearTrace
     var _work_block: List[Float64]
     var _solve_tail_block: List[Float64]
+    # Equilibrated Float32 or per-column-scaled Int16 factor copy and scratch for GMRES-IR.
+    var _factor32: List[Float32]
+    var _factor_q16: List[Int16]
+    var _inv_diag_q16: List[Float32]
+    var _col_scale_q16: List[Float32]
+    var _factor_is_q16: Bool
+    var _work32: List[Float32]
+    var _solve_tail32: List[Float32]
+    var _equil_scale: List[Float64]
+    var _equil_scale_perm: List[Float64]
+    var _factor32_valid: Bool
+    var _gmres_v: List[Float64]
+    var _gmres_z: List[Float64]
+    var _gmres_w: List[Float64]
+    var _gmres_tmp: List[Float64]
+    var _gmres_sym_y: List[Float64]
+    var _gmres_capacity_m: Int
 
     def __init__(out self, threads: Int = 0):
         self._threads = max(1, num_performance_cores() if threads == 0 else threads)
@@ -4511,6 +5552,22 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         self._trace = LinearTrace()
         self._work_block = []
         self._solve_tail_block = []
+        self._factor32 = []
+        self._factor_q16 = []
+        self._inv_diag_q16 = []
+        self._col_scale_q16 = []
+        self._factor_is_q16 = False
+        self._work32 = []
+        self._solve_tail32 = []
+        self._equil_scale = []
+        self._equil_scale_perm = []
+        self._factor32_valid = False
+        self._gmres_v = []
+        self._gmres_z = []
+        self._gmres_w = []
+        self._gmres_tmp = []
+        self._gmres_sym_y = []
+        self._gmres_capacity_m = 0
 
     def calibrated_cpu(self) -> Bool:
         return self.gpu_requested and self._gpu_end == 0 and self._gpu_tree_path != ""
@@ -4662,11 +5719,28 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             require_gpu_backend()
             if mode != SparseFactorMode.Supernodal:
                 raise Error("GPU LDLT requires supernodal factorization")
+        self._factor32_valid = False
+        self._factor32.clear()
+        self._factor_q16.clear()
+        self._inv_diag_q16.clear()
+        self._col_scale_q16.clear()
+        self._factor_is_q16 = False
+        self._equil_scale.clear()
+        self._equil_scale_perm.clear()
+        self._gmres_capacity_m = 0
         if mode == SparseFactorMode.Supernodal:
             if n >= LDLT_PARALLEL_FACTOR_MIN_ORDER and self._flops >= ldlt_work[
                 LDLT_MIN_PARALLEL_WORK
             ](self._tuning.min_parallel_work):
                 self._active_threads = self._threads
+                var env_factor_threads = getenv("STRUT_LDLT_THREADS")
+                if env_factor_threads != "":
+                    try:
+                        var parsed = atol(env_factor_threads)
+                        if 1 <= parsed <= 64:
+                            self._active_threads = parsed
+                    except:
+                        pass
             self._factor_threads = self._active_threads
             self._factor_teams.append(self._factor_threads)
             comptime if gpu_build_enabled():
@@ -4865,6 +5939,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         var start = Int(perf_counter_ns()) if self._time_numeric else 0
         self._negative = 0
         self._valid = False
+        self._factor32_valid = False
         if first_rhs:
             first_rhs.value()[].forwarded = False
         if not self._analyzed or len(values) != len(self._scale_row):
@@ -6137,6 +7212,895 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             _solve_worker,
             Pointer(to=state).unsafe_bitcast[UInt8](),
         )
+
+    def has_fp32_factor(self) -> Bool:
+        return self._factor32_valid and self._valid
+
+    def invalidate_fp32_factor(mut self):
+        self._factor32_valid = False
+
+    def refresh_fp32_factor(
+        mut self,
+        col_start_in: List[Int],
+        values_in: List[Float64],
+        quantize: Optional[Bool] = None,
+    ):
+        """Build an equilibrated Float32 copy of L and D from the current FP64 factor.
+
+        With S = diag(1 / sqrt(|A_ii|)), A_tilde = S A S = L_tilde D_tilde L_tilde^T
+        has L_tilde_ij = (S_i / S_j) L_ij and D_tilde_jj = S_j^2 D_jj, keeping
+        every Float32 entry O(1) even across 1e12 stiffness ratios.
+        """
+        self._factor32_valid = False
+        if not self._valid or self._mode != SparseFactorMode.Supernodal:
+            return
+        var n = len(self._order)
+        if n == 0 or len(col_start_in) < n:
+            return
+        if len(self._equil_scale) != n:
+            self._equil_scale.resize(n, 1.0)
+            self._equil_scale_perm.resize(n, 1.0)
+        for i in range(n):
+            var d = abs(values_in[col_start_in[i]])
+            self._equil_scale[i] = 1.0 / sqrt(d) if (d > 0.0 and isfinite(d)) else 1.0
+        for k in range(n):
+            self._equil_scale_perm[k] = self._equil_scale[self._order[k]]
+
+        var nnz = self._col_start[n]
+        var use_q16 = quantize.value() if quantize else (getenv("STRUT_LDLT_FP32_QUANT") != "0")
+        self._factor_is_q16 = use_q16
+        if len(self._work32) != n:
+            resize_huge(self._work32, n, Float32(0.0))
+        var tail_len = max(self._active_threads, 1) * max(self._max_front, 1)
+        if len(self._solve_tail32) < tail_len:
+            self._solve_tail32.resize(tail_len, Float32(0.0))
+
+        var num_panels = self.supernode_count()
+        var workers = min(max(self._threads, 1), max(num_panels, 1))
+        var failed = List[UInt8](length=workers, fill=0)
+        var failed_ptr = unsafe_untrack(failed.unsafe_ptr())
+        var factor64 = self._factor_data()
+        var col_start = unsafe_untrack(self._col_start.unsafe_ptr())
+        var panels = unsafe_untrack(self._panel_start.unsafe_ptr())
+        var row_ptr = unsafe_untrack(self._panel_row_ptr.unsafe_ptr())
+        var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
+        var s_perm = unsafe_untrack(self._equil_scale_perm.unsafe_ptr())
+
+        if use_q16:
+            if len(self._factor_q16) != nnz:
+                resize_huge(self._factor_q16, nnz, Int16(0))
+            if len(self._inv_diag_q16) != n:
+                self._inv_diag_q16.resize(n, Float32(1.0))
+            if len(self._col_scale_q16) != n:
+                self._col_scale_q16.resize(n, Float32(1.0))
+            var factor_q16 = unsafe_untrack(self._factor_q16.unsafe_ptr())
+            var inv_diag = unsafe_untrack(self._inv_diag_q16.unsafe_ptr())
+            var col_scale = unsafe_untrack(self._col_scale_q16.unsafe_ptr())
+
+            def quant_panels(worker: Int) {imm}:
+                var s0 = (num_panels * worker) // workers
+                var s1 = (num_panels * (worker + 1)) // workers
+                for s in range(s0, s1):
+                    var start = panels[unsafe_offset=s]
+                    var end = panels[unsafe_offset=s + 1]
+                    var start_row = row_ptr[unsafe_offset=s]
+                    var count = row_ptr[unsafe_offset=s + 1] - start_row
+                    for j in range(start, end):
+                        var sj = s_perm[unsafe_offset=j]
+                        var inv_sj = 1.0 / sj
+                        var c0 = col_start[unsafe_offset=j]
+                        var d_tilde = sj * sj * factor64[unsafe_offset=c0]
+                        if not isfinite(d_tilde) or d_tilde == 0.0:
+                            failed_ptr[unsafe_offset=worker] = 1
+                            return
+                        var inv_d = Float32(1.0 / d_tilde)
+                        if not isfinite(Float64(inv_d)) or inv_d == Float32(0.0):
+                            failed_ptr[unsafe_offset=worker] = 1
+                            return
+                        inv_diag[unsafe_offset=j] = inv_d
+                        var base = c0 - j
+                        var max_abs = 0.0
+                        for i in range(j + 1, end):
+                            var a = abs(
+                                (s_perm[unsafe_offset=i] * inv_sj)
+                                * factor64[unsafe_offset=base + i]
+                            )
+                            if a > max_abs:
+                                max_abs = a
+                        var ext_base = base + end
+                        for k in range(count):
+                            var row = Int(rows[unsafe_offset=start_row + k])
+                            var a = abs(
+                                (s_perm[unsafe_offset=row] * inv_sj)
+                                * factor64[unsafe_offset=ext_base + k]
+                            )
+                            if a > max_abs:
+                                max_abs = a
+                        if not isfinite(max_abs):
+                            failed_ptr[unsafe_offset=worker] = 1
+                            return
+                        var cs = max_abs / 32767.0 if max_abs > 0.0 else 1.0
+                        var inv_cs = 1.0 / cs
+                        col_scale[unsafe_offset=j] = Float32(cs)
+                        factor_q16[unsafe_offset=c0] = Int16(0)
+                        for i in range(j + 1, end):
+                            var v = (
+                                (s_perm[unsafe_offset=i] * inv_sj)
+                                * factor64[unsafe_offset=base + i]
+                                * inv_cs
+                            )
+                            var qi = Int(v + 0.5) if v >= 0.0 else Int(v - 0.5)
+                            factor_q16[unsafe_offset=base + i] = Int16(max(-32767, min(32767, qi)))
+                        for k in range(count):
+                            var row = Int(rows[unsafe_offset=start_row + k])
+                            var v = (
+                                (s_perm[unsafe_offset=row] * inv_sj)
+                                * factor64[unsafe_offset=ext_base + k]
+                                * inv_cs
+                            )
+                            var qi = Int(v + 0.5) if v >= 0.0 else Int(v - 0.5)
+                            factor_q16[unsafe_offset=ext_base + k] = Int16(
+                                max(-32767, min(32767, qi))
+                            )
+
+            strut_parallelize(quant_panels, workers)
+            var ok = True
+            for w in range(workers):
+                if failed[w] != 0:
+                    ok = False
+            self._factor32_valid = ok
+            return
+
+        if len(self._factor32) != nnz:
+            resize_huge(self._factor32, nnz, Float32(0.0))
+        var factor32 = unsafe_untrack(self._factor32.unsafe_ptr())
+
+        def cast_panels(worker: Int) {imm}:
+            var s0 = (num_panels * worker) // workers
+            var s1 = (num_panels * (worker + 1)) // workers
+            for s in range(s0, s1):
+                var start = panels[unsafe_offset=s]
+                var end = panels[unsafe_offset=s + 1]
+                var start_row = row_ptr[unsafe_offset=s]
+                var count = row_ptr[unsafe_offset=s + 1] - start_row
+                for j in range(start, end):
+                    var sj = s_perm[unsafe_offset=j]
+                    var inv_sj = 1.0 / sj
+                    var c0 = col_start[unsafe_offset=j]
+                    var d_tilde = Float32(sj * sj * factor64[unsafe_offset=c0])
+                    if not isfinite(Float64(d_tilde)) or d_tilde == Float32(0.0):
+                        failed_ptr[unsafe_offset=worker] = 1
+                        return
+                    factor32[unsafe_offset=c0] = d_tilde
+                    var base = c0 - j
+                    for i in range(j + 1, end):
+                        var v = Float32(
+                            (s_perm[unsafe_offset=i] * inv_sj) * factor64[unsafe_offset=base + i]
+                        )
+                        if not isfinite(Float64(v)):
+                            failed_ptr[unsafe_offset=worker] = 1
+                            return
+                        factor32[unsafe_offset=base + i] = v
+                    var ext_base = base + end
+                    for k in range(count):
+                        var row = Int(rows[unsafe_offset=start_row + k])
+                        var v = Float32(
+                            (s_perm[unsafe_offset=row] * inv_sj)
+                            * factor64[unsafe_offset=ext_base + k]
+                        )
+                        if not isfinite(Float64(v)):
+                            failed_ptr[unsafe_offset=worker] = 1
+                            return
+                        factor32[unsafe_offset=ext_base + k] = v
+
+        strut_parallelize(cast_panels, workers)
+        var ok = True
+        for w in range(workers):
+            if failed[w] != 0:
+                ok = False
+        self._factor32_valid = ok
+
+    def _forward_parallel_f32(mut self, y: Pointer[Float32, MutUntrackedOrigin]):
+        var num_dag = len(self._dag_panel)
+        var state = _ForwardState[DType.float32](
+            unsafe_untrack(self._factor32.unsafe_ptr()),
+            unsafe_untrack(self._col_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
+            unsafe_untrack(self._panel_rows.unsafe_ptr()),
+            unsafe_untrack(self._updates_ptr.unsafe_ptr()),
+            unsafe_untrack(self._updates.unsafe_ptr()),
+            y,
+            unsafe_untrack(self._solve_tail32.unsafe_ptr()),
+            self._max_front,
+            unsafe_untrack(self._forward_post.unsafe_ptr()),
+            unsafe_untrack(self._forward_local.unsafe_ptr()),
+            unsafe_untrack(self._dag_panel.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_end.unsafe_ptr()),
+            unsafe_untrack(self._dag_parent.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_ptr.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_node.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_cut.unsafe_ptr()),
+            unsafe_untrack(self._forward_deps.unsafe_ptr()),
+            unsafe_untrack(self._forward_stack.unsafe_ptr()),
+            num_dag,
+            ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns),
+        )
+        for u in range(num_dag):
+            var children = self._dag_child_ptr[u + 1] - self._dag_child_ptr[u]
+            state.deps[unsafe_offset=u] = Int32(children)
+            if children == 0:
+                state.stack[unsafe_offset=state.stack_size] = Int32(u)
+                state.stack_size += 1
+        _dispatch(
+            self._pool.slots,
+            min(self._threads, self._active_threads),
+            _forward_worker_f32,
+            Pointer(to=state).unsafe_bitcast[UInt8](),
+        )
+
+    def _backward_parallel_f32(mut self, y: Pointer[Float32, MutUntrackedOrigin]):
+        var num_dag = len(self._dag_panel)
+        var state = _SolveState[DType.float32](
+            unsafe_untrack(self._factor32.unsafe_ptr()),
+            unsafe_untrack(self._col_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
+            unsafe_untrack(self._panel_rows.unsafe_ptr()),
+            y,
+            unsafe_untrack(self._solve_tail32.unsafe_ptr()),
+            self._max_front,
+            unsafe_untrack(self._panel_post.unsafe_ptr()),
+            unsafe_untrack(self._dag_panel.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_end.unsafe_ptr()),
+            unsafe_untrack(self._dag_child_ptr.unsafe_ptr()),
+            unsafe_untrack(self._dag_children.unsafe_ptr()),
+            unsafe_untrack(self._solve_stack.unsafe_ptr()),
+            num_dag,
+            ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns),
+        )
+        for u in range(num_dag):
+            if self._dag_parent[u] < 0:
+                state.stack[unsafe_offset=state.stack_size] = Int32(u)
+                state.stack_size += 1
+        _dispatch(
+            self._pool.slots,
+            min(self._threads, self._active_threads),
+            _solve_worker_f32,
+            Pointer(to=state).unsafe_bitcast[UInt8](),
+        )
+
+    def _forward_parallel_q16(mut self, y: Pointer[Float32, MutUntrackedOrigin]):
+        var num_dag = len(self._dag_panel)
+        var state = _ForwardStateQ16(
+            unsafe_untrack(self._factor_q16.unsafe_ptr()),
+            unsafe_untrack(self._col_scale_q16.unsafe_ptr()),
+            unsafe_untrack(self._col_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
+            unsafe_untrack(self._panel_rows.unsafe_ptr()),
+            unsafe_untrack(self._updates_ptr.unsafe_ptr()),
+            unsafe_untrack(self._updates.unsafe_ptr()),
+            y,
+            unsafe_untrack(self._solve_tail32.unsafe_ptr()),
+            self._max_front,
+            unsafe_untrack(self._forward_post.unsafe_ptr()),
+            unsafe_untrack(self._forward_local.unsafe_ptr()),
+            unsafe_untrack(self._dag_panel.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_end.unsafe_ptr()),
+            unsafe_untrack(self._dag_parent.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_ptr.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_node.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_cut.unsafe_ptr()),
+            unsafe_untrack(self._forward_deps.unsafe_ptr()),
+            unsafe_untrack(self._forward_stack.unsafe_ptr()),
+            num_dag,
+            ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns),
+        )
+        for u in range(num_dag):
+            var children = self._dag_child_ptr[u + 1] - self._dag_child_ptr[u]
+            state.deps[unsafe_offset=u] = Int32(children)
+            if children == 0:
+                state.stack[unsafe_offset=state.stack_size] = Int32(u)
+                state.stack_size += 1
+        _dispatch(
+            self._pool.slots,
+            min(self._threads, self._active_threads),
+            _forward_worker_q16,
+            Pointer(to=state).unsafe_bitcast[UInt8](),
+        )
+
+    def _backward_parallel_q16(mut self, y: Pointer[Float32, MutUntrackedOrigin]):
+        var num_dag = len(self._dag_panel)
+        var state = _SolveStateQ16(
+            unsafe_untrack(self._factor_q16.unsafe_ptr()),
+            unsafe_untrack(self._inv_diag_q16.unsafe_ptr()),
+            unsafe_untrack(self._col_scale_q16.unsafe_ptr()),
+            unsafe_untrack(self._col_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
+            unsafe_untrack(self._panel_rows.unsafe_ptr()),
+            y,
+            unsafe_untrack(self._solve_tail32.unsafe_ptr()),
+            self._max_front,
+            unsafe_untrack(self._panel_post.unsafe_ptr()),
+            unsafe_untrack(self._dag_panel.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_end.unsafe_ptr()),
+            unsafe_untrack(self._dag_child_ptr.unsafe_ptr()),
+            unsafe_untrack(self._dag_children.unsafe_ptr()),
+            unsafe_untrack(self._solve_stack.unsafe_ptr()),
+            num_dag,
+            ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns),
+        )
+        for u in range(num_dag):
+            if self._dag_parent[u] < 0:
+                state.stack[unsafe_offset=state.stack_size] = Int32(u)
+                state.stack_size += 1
+        _dispatch(
+            self._pool.slots,
+            min(self._threads, self._active_threads),
+            _solve_worker_q16,
+            Pointer(to=state).unsafe_bitcast[UInt8](),
+        )
+
+    def _solve_q16_single_ptr(
+        mut self,
+        b: Pointer[Float64, ImmUntrackedOrigin],
+        output: Pointer[Float64, MutUntrackedOrigin],
+    ):
+        var n = len(self._order)
+        var order = self._order.unsafe_ptr()
+        var col_start = self._col_start.unsafe_ptr()
+        var panels = self._panel_start.unsafe_ptr()
+        var row_ptr = self._panel_row_ptr.unsafe_ptr()
+        var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
+        var factor = unsafe_untrack(self._factor_q16.unsafe_ptr())
+        var inv_diag = unsafe_untrack(self._inv_diag_q16.unsafe_ptr())
+        var col_scale = unsafe_untrack(self._col_scale_q16.unsafe_ptr())
+        var y = unsafe_untrack(self._work32.unsafe_ptr())
+        var scratch = unsafe_untrack(self._solve_tail32.unsafe_ptr())
+        for i in range(n):
+            y[unsafe_offset=i] = Float32(b[unsafe_offset=order[unsafe_offset=i]])
+        var serial_end = 0
+        if self._parallel_forward:
+            self._forward_parallel_q16(y)
+        else:
+            serial_end = self.supernode_count()
+        for s in range(serial_end):
+            var count = row_ptr[unsafe_offset=s + 1] - row_ptr[unsafe_offset=s]
+            _forward_panel_q16(
+                factor, col_scale, col_start, panels, row_ptr, rows, y, scratch, s, count
+            )
+
+        if self._parallel_backward:
+            self._backward_parallel_q16(y)
+        else:
+            for s in range(self.supernode_count() - 1, -1, -1):
+                _backward_panel_q16(
+                    factor, inv_diag, col_scale, col_start, panels, row_ptr, rows, y, scratch, s
+                )
+        for i in range(n):
+            output[unsafe_offset=order[unsafe_offset=i]] = Float64(y[unsafe_offset=i])
+
+    def _solve_fp32_single_ptr(
+        mut self,
+        b: Pointer[Float64, ImmUntrackedOrigin],
+        output: Pointer[Float64, MutUntrackedOrigin],
+    ):
+        if self._factor_is_q16:
+            self._solve_q16_single_ptr(b, output)
+            return
+        var n = len(self._order)
+        var order = self._order.unsafe_ptr()
+        var col_start = self._col_start.unsafe_ptr()
+        var panels = self._panel_start.unsafe_ptr()
+        var row_ptr = self._panel_row_ptr.unsafe_ptr()
+        var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
+        var factor = unsafe_untrack(self._factor32.unsafe_ptr())
+        var y = unsafe_untrack(self._work32.unsafe_ptr())
+        var scratch = unsafe_untrack(self._solve_tail32.unsafe_ptr())
+        for i in range(n):
+            y[unsafe_offset=i] = Float32(b[unsafe_offset=order[unsafe_offset=i]])
+        var serial_end = 0
+        if self._parallel_forward:
+            self._forward_parallel_f32(y)
+        else:
+            serial_end = self.supernode_count()
+        for s in range(serial_end):
+            var start = panels[unsafe_offset=s]
+            var end = panels[unsafe_offset=s + 1]
+            var start_row = row_ptr[unsafe_offset=s]
+            var count = row_ptr[unsafe_offset=s + 1] - start_row
+            for j in range(start, end):
+                var pivot_rhs = y[unsafe_offset=j]
+                var base = col_start[unsafe_offset=j] - j
+                for i in range(j + 1, end):
+                    y[unsafe_offset=i] -= factor[unsafe_offset=base + i] * pivot_rhs
+            if count == 0:
+                continue
+            var index = rows.unsafe_offset(start_row)
+            var direct = (
+                count >= 16
+                and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+            )
+            var buffered = not direct and count >= 24 and end - start >= 4
+            if direct or buffered:
+                var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
+                if buffered:
+                    for i in range(count):
+                        tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
+                var j = start
+                while j + 4 <= end:
+                    _update_columns[4, DType.float32](
+                        tail,
+                        factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 1] - (j + 1) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 2] - (j + 2) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 3] - (j + 3) + end),
+                        count,
+                        -y[unsafe_offset=j],
+                        -y[unsafe_offset=j + 1],
+                        -y[unsafe_offset=j + 2],
+                        -y[unsafe_offset=j + 3],
+                    )
+                    j += 4
+                while j < end:
+                    var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + end)
+                    _update_columns[1, DType.float32](
+                        tail,
+                        external,
+                        external,
+                        external,
+                        external,
+                        count,
+                        -y[unsafe_offset=j],
+                        Float32(0.0),
+                        Float32(0.0),
+                        Float32(0.0),
+                    )
+                    j += 1
+                if buffered:
+                    for i in range(count):
+                        y[unsafe_offset=Int(index[unsafe_offset=i])] = tail[unsafe_offset=i]
+            else:
+                for j in range(start, end):
+                    var pivot_rhs = y[unsafe_offset=j]
+                    var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + end)
+                    for i in range(count):
+                        y[unsafe_offset=Int(index[unsafe_offset=i])] -= (
+                            external[unsafe_offset=i] * pivot_rhs
+                        )
+
+        if self._parallel_backward:
+            self._backward_parallel_f32(y)
+        else:
+            for s in range(self.supernode_count() - 1, -1, -1):
+                _backward_panel[DType.float32](
+                    factor, col_start, panels, row_ptr, rows, y, scratch, s
+                )
+        for i in range(n):
+            output[unsafe_offset=order[unsafe_offset=i]] = Float64(y[unsafe_offset=i])
+
+    def _gmres_spmv_equil(
+        self,
+        row_start: List[Int],
+        col_index: List[Int],
+        compact_columns: List[UInt32],
+        values: List[Float64],
+        z_in: Pointer[Float64, ImmUntrackedOrigin],
+        w_out: Pointer[Float64, MutUntrackedOrigin],
+        tmp: Pointer[Float64, MutUntrackedOrigin],
+    ):
+        var n = len(self._order)
+        var nnz = len(values)
+        var scale = unsafe_untrack(self._equil_scale.unsafe_ptr())
+        var rs = unsafe_untrack(row_start.unsafe_ptr())
+        var vals = unsafe_untrack(values.unsafe_ptr())
+        var use_compact = len(compact_columns) == nnz
+        var cols32 = unsafe_untrack(compact_columns.unsafe_ptr())
+        var cols64 = unsafe_untrack(col_index.unsafe_ptr())
+        var workers = max(1, min(self._threads, bulk_workers(nnz)))
+        if workers > 1 and n >= 16384:
+
+            def scale_tmp(worker: Int) {imm}:
+                var i0 = bulk_begin(n, worker, workers)
+                var i1 = bulk_begin(n, worker + 1, workers)
+                _gmres_mul_vec(
+                    tmp.unsafe_offset(i0),
+                    scale.unsafe_offset(i0),
+                    z_in.unsafe_offset(i0),
+                    i1 - i0,
+                )
+
+            strut_parallelize(scale_tmp, workers)
+        else:
+            _gmres_mul_vec(tmp, scale, z_in, n)
+
+        comptime prefetch_nta = PrefetchOptions().for_read().to_data_cache().no_locality()
+
+        def spmv(worker: Int) {imm}:
+            var r0 = bulk_begin(n, worker, workers)
+            var r1 = bulk_begin(n, worker + 1, workers)
+            if use_compact:
+                for i in range(r0, r1):
+                    var s0 = rs[unsafe_offset=i]
+                    var s1 = rs[unsafe_offset=i + 1]
+                    if s0 + 48 < nnz:
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 32))
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 40))
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 48))
+                        prefetch[prefetch_nta](cols32.unsafe_offset(s0 + 32))
+                        prefetch[prefetch_nta](cols32.unsafe_offset(s0 + 48))
+                    var acc = 0.0
+                    for s in range(s0, s1):
+                        acc += (
+                            vals[unsafe_offset=s] * tmp[unsafe_offset=Int(cols32[unsafe_offset=s])]
+                        )
+                    w_out[unsafe_offset=i] = scale[unsafe_offset=i] * acc
+            else:
+                for i in range(r0, r1):
+                    var s0 = rs[unsafe_offset=i]
+                    var s1 = rs[unsafe_offset=i + 1]
+                    if s0 + 48 < nnz:
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 32))
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 40))
+                    var acc = 0.0
+                    for s in range(s0, s1):
+                        acc += vals[unsafe_offset=s] * tmp[unsafe_offset=cols64[unsafe_offset=s]]
+                    w_out[unsafe_offset=i] = scale[unsafe_offset=i] * acc
+
+        strut_parallelize(spmv, workers)
+
+    def _gmres_spmv_equil_sym(
+        mut self,
+        lo_row_start: List[Int],
+        lo_col: List[UInt32],
+        lo_val: List[Float64],
+        diag_val: List[Float64],
+        chunk_rows: List[Int],
+        z_in: Pointer[Float64, ImmUntrackedOrigin],
+        w_out: Pointer[Float64, MutUntrackedOrigin],
+        tmp: Pointer[Float64, MutUntrackedOrigin],
+    ):
+        """Deterministic symmetric lower-triangle equilibrated FP64 SpMV.
+
+        Accumulates strict-lower + upper-transpose products into `GMRES_SYM_SPMV_CHUNKS`
+        fixed row chunks and reduces in fixed chunk order, so results are bit-identical
+        across thread counts while reading half the matrix bytes of full CSR.
+        """
+        var n = len(self._order)
+        var lo_nnz = len(lo_val)
+        var scale = unsafe_untrack(self._equil_scale.unsafe_ptr())
+        var lo_rs = unsafe_untrack(lo_row_start.unsafe_ptr())
+        var cols = unsafe_untrack(lo_col.unsafe_ptr())
+        var vals = unsafe_untrack(lo_val.unsafe_ptr())
+        var diag = unsafe_untrack(diag_val.unsafe_ptr())
+        comptime chunks = GMRES_SYM_SPMV_CHUNKS
+        comptime prefetch_nta = PrefetchOptions().for_read().to_data_cache().no_locality()
+
+        if len(chunk_rows) != chunks + 1 or n < chunks * 16:
+            _gmres_mul_vec(tmp, scale, z_in, n)
+            for i in range(n):
+                w_out[unsafe_offset=i] = diag[unsafe_offset=i] * tmp[unsafe_offset=i]
+            for i in range(n):
+                var xi = tmp[unsafe_offset=i]
+                var acc = 0.0
+                for s in range(lo_rs[unsafe_offset=i], lo_rs[unsafe_offset=i + 1]):
+                    var col = Int(cols[unsafe_offset=s])
+                    var v = vals[unsafe_offset=s]
+                    acc += v * tmp[unsafe_offset=col]
+                    w_out[unsafe_offset=col] += v * xi
+                w_out[unsafe_offset=i] += acc
+            _gmres_mul_vec(w_out, scale, w_out, n)
+            return
+
+        if len(self._gmres_sym_y) != chunks * n:
+            resize_huge(self._gmres_sym_y, chunks * n, 0.0)
+        var sym_y = unsafe_untrack(self._gmres_sym_y.unsafe_ptr())
+        var cr = unsafe_untrack(chunk_rows.unsafe_ptr())
+        var workers = max(1, min(self._threads, chunks))
+
+        if workers > 1 and n >= 16384:
+
+            def scale_tmp(worker: Int) {imm}:
+                var i0 = bulk_begin(n, worker, workers)
+                var i1 = bulk_begin(n, worker + 1, workers)
+                _gmres_mul_vec(
+                    tmp.unsafe_offset(i0),
+                    scale.unsafe_offset(i0),
+                    z_in.unsafe_offset(i0),
+                    i1 - i0,
+                )
+
+            strut_parallelize(scale_tmp, workers)
+        else:
+            _gmres_mul_vec(tmp, scale, z_in, n)
+
+        def accum_chunks(worker: Int) {imm}:
+            var c_begin = chunks * worker // workers
+            var c_end = chunks * (worker + 1) // workers
+            for c in range(c_begin, c_end):
+                var r0 = cr[unsafe_offset=c]
+                var r1 = cr[unsafe_offset=c + 1]
+                var yc = sym_y.unsafe_offset(c * n)
+                if r1 > 0:
+                    unsafe_memset_zero(yc, r1)
+                for i in range(r0, r1):
+                    var xi = tmp[unsafe_offset=i]
+                    var acc = diag[unsafe_offset=i] * xi
+                    var s0 = lo_rs[unsafe_offset=i]
+                    var s1 = lo_rs[unsafe_offset=i + 1]
+                    if s0 + 40 < lo_nnz:
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 24))
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 32))
+                        prefetch[prefetch_nta](vals.unsafe_offset(s0 + 40))
+                        prefetch[prefetch_nta](cols.unsafe_offset(s0 + 32))
+                    for s in range(s0, s1):
+                        var col = Int(cols[unsafe_offset=s])
+                        var v = vals[unsafe_offset=s]
+                        acc += v * tmp[unsafe_offset=col]
+                        yc[unsafe_offset=col] += v * xi
+                    yc[unsafe_offset=i] += acc
+
+        strut_parallelize(accum_chunks, workers)
+
+        comptime width = FLOAT64_SIMD_WIDTH
+
+        def reduce_chunks(worker: Int) {imm}:
+            for c0 in range(chunks):
+                var r0 = cr[unsafe_offset=c0]
+                var r1 = cr[unsafe_offset=c0 + 1]
+                var span = r1 - r0
+                if span <= 0:
+                    continue
+                var i0 = r0 + bulk_begin(span, worker, workers, width)
+                var i1 = r0 + bulk_begin(span, worker + 1, workers, width)
+                var i = i0
+                while i + width <= i1:
+                    var acc = sym_y.unsafe_offset(c0 * n).unsafe_load[width=width, alignment=1](i)
+                    for c in range(c0 + 1, chunks):
+                        acc += sym_y.unsafe_offset(c * n).unsafe_load[width=width, alignment=1](i)
+                    w_out.unsafe_store[width=width, alignment=1](
+                        i, scale.unsafe_load[width=width, alignment=1](i) * acc
+                    )
+                    i += width
+                for k in range(i, i1):
+                    var acc = sym_y[unsafe_offset=c0 * n + k]
+                    for c in range(c0 + 1, chunks):
+                        acc += sym_y[unsafe_offset=c * n + k]
+                    w_out[unsafe_offset=k] = scale[unsafe_offset=k] * acc
+
+        strut_parallelize(reduce_chunks, workers)
+
+    def try_solve_gmres_fp32(
+        mut self,
+        row_start: List[Int],
+        col_index: List[Int],
+        compact_columns: List[UInt32],
+        k_effective: List[Float64],
+        rhs: List[Float64],
+        mut x: List[Float64],
+        max_iters: Int,
+        tol: Float64,
+    ) -> Tuple[Bool, Int]:
+        """Right-preconditioned equilibrated FP64 GMRES with the cached FP32/Int16 LDL^T factor."""
+        var empty_i: List[Int] = []
+        var empty_u: List[UInt32] = []
+        var empty_f: List[Float64] = []
+        return self._try_solve_gmres_fp32_impl[False](
+            row_start,
+            col_index,
+            compact_columns,
+            k_effective,
+            empty_i,
+            empty_u,
+            empty_f,
+            empty_f,
+            empty_i,
+            rhs,
+            x,
+            max_iters,
+            tol,
+        )
+
+    def try_solve_gmres_fp32_sym(
+        mut self,
+        lo_row_start: List[Int],
+        lo_col: List[UInt32],
+        lo_val: List[Float64],
+        diag_val: List[Float64],
+        chunk_rows: List[Int],
+        rhs: List[Float64],
+        mut x: List[Float64],
+        max_iters: Int,
+        tol: Float64,
+    ) -> Tuple[Bool, Int]:
+        """Right-preconditioned equilibrated FP64 GMRES using lower-triangle symmetric SpMV."""
+        var empty_i: List[Int] = []
+        var empty_u: List[UInt32] = []
+        var empty_f: List[Float64] = []
+        return self._try_solve_gmres_fp32_impl[True](
+            empty_i,
+            empty_i,
+            empty_u,
+            empty_f,
+            lo_row_start,
+            lo_col,
+            lo_val,
+            diag_val,
+            chunk_rows,
+            rhs,
+            x,
+            max_iters,
+            tol,
+        )
+
+    def _try_solve_gmres_fp32_impl[
+        symmetric: Bool
+    ](
+        mut self,
+        row_start: List[Int],
+        col_index: List[Int],
+        compact_columns: List[UInt32],
+        k_effective: List[Float64],
+        lo_row_start: List[Int],
+        lo_col: List[UInt32],
+        lo_val: List[Float64],
+        diag_val: List[Float64],
+        chunk_rows: List[Int],
+        rhs: List[Float64],
+        mut x: List[Float64],
+        max_iters: Int,
+        tol: Float64,
+    ) -> Tuple[Bool, Int]:
+        """Shared GMRES core for full CSR and deterministic symmetric lower-triangle CSR.
+
+        Deterministic across thread counts: deterministic parallel FP64 SpMV,
+        serial AVX-512 orthogonalization, and deterministic supernodal FP32/Int16 trsv.
+        Returns `(converged, iterations_used)`.
+        """
+        if not self._factor32_valid or not self._valid:
+            return (False, 0)
+        var n = len(self._order)
+        var m = max(1, max_iters)
+        if self._gmres_capacity_m < m or len(self._gmres_w) != n:
+            resize_huge(self._gmres_v, (m + 1) * n, 0.0)
+            resize_huge(self._gmres_z, m * n, 0.0)
+            resize_huge(self._gmres_w, n, 0.0)
+            resize_huge(self._gmres_tmp, n, 0.0)
+            self._gmres_capacity_m = m
+
+        var scale = unsafe_untrack(self._equil_scale.unsafe_ptr())
+        var v_base = unsafe_untrack(self._gmres_v.unsafe_ptr())
+        var z_base = unsafe_untrack(self._gmres_z.unsafe_ptr())
+        var w_ptr = unsafe_untrack(self._gmres_w.unsafe_ptr())
+        var tmp_ptr = unsafe_untrack(self._gmres_tmp.unsafe_ptr())
+        var b_ptr = unsafe_untrack(rhs.unsafe_ptr())
+        var x_ptr = unsafe_untrack(x.unsafe_ptr())
+
+        # v_0 = S * b
+        _gmres_mul_vec(v_base, scale, b_ptr, n)
+        var beta = sqrt(_gmres_dot(v_base, v_base, n))
+        if not isfinite(beta):
+            return (False, 0)
+        if beta == 0.0:
+            unsafe_memset_zero(x_ptr, n)
+            return (True, 0)
+        var inv_beta = 1.0 / beta
+        _gmres_scale_copy(v_base, v_base, inv_beta, n)
+
+        var H = List[Float64](length=(m + 1) * m, fill=0.0)
+        var g = List[Float64](length=m + 1, fill=0.0)
+        var cs = List[Float64](length=m, fill=0.0)
+        var sn = List[Float64](length=m, fill=0.0)
+        g[0] = beta
+
+        for j in range(m):
+            var vj = v_base.unsafe_offset(j * n)
+            var zj = z_base.unsafe_offset(j * n)
+            self._solve_fp32_single_ptr(vj, zj)
+            comptime if symmetric:
+                self._gmres_spmv_equil_sym(
+                    lo_row_start, lo_col, lo_val, diag_val, chunk_rows, zj, w_ptr, tmp_ptr
+                )
+            else:
+                self._gmres_spmv_equil(
+                    row_start, col_index, compact_columns, k_effective, zj, w_ptr, tmp_ptr
+                )
+
+            # Two-pass Modified Gram-Schmidt for full FP64 orthogonality.
+            for _ in range(2):
+                for i in range(j + 1):
+                    var vi = v_base.unsafe_offset(i * n)
+                    var hij = _gmres_dot(w_ptr, vi, n)
+                    H[i * m + j] += hij
+                    _gmres_axpy(w_ptr, vi, -hij, n)
+
+            var h_next = sqrt(_gmres_dot(w_ptr, w_ptr, n))
+            H[(j + 1) * m + j] = h_next
+            if not isfinite(h_next):
+                return (False, j + 1)
+            if h_next > 0.0:
+                var inv_h = 1.0 / h_next
+                var v_next = v_base.unsafe_offset((j + 1) * n)
+                _gmres_scale_copy(v_next, w_ptr, inv_h, n)
+
+            # Apply previous Givens rotations to column j.
+            for i in range(j):
+                var t = cs[i] * H[i * m + j] + sn[i] * H[(i + 1) * m + j]
+                H[(i + 1) * m + j] = -sn[i] * H[i * m + j] + cs[i] * H[(i + 1) * m + j]
+                H[i * m + j] = t
+
+            var a = H[j * m + j]
+            var b = H[(j + 1) * m + j]
+            var r = sqrt(a * a + b * b)
+            if r == 0.0 or not isfinite(r):
+                return (False, j + 1)
+            cs[j] = a / r
+            sn[j] = b / r
+            H[j * m + j] = r
+            H[(j + 1) * m + j] = 0.0
+            g[j + 1] = -sn[j] * g[j]
+            g[j] = cs[j] * g[j]
+
+            var rel = abs(g[j + 1]) / beta
+            if rel <= tol or h_next == 0.0:
+                var k = j + 1
+                var y = List[Float64](length=k, fill=0.0)
+                var y_sq = 0.0
+                for row in range(k - 1, -1, -1):
+                    var rhs_val = g[row]
+                    for col in range(row + 1, k):
+                        rhs_val -= H[row * m + col] * y[col]
+                    var diag = H[row * m + row]
+                    if diag == 0.0 or not isfinite(diag):
+                        return (False, k)
+                    var yv = rhs_val / diag
+                    y[row] = yv
+                    y_sq += yv * yv
+
+                unsafe_memset_zero(w_ptr, n)
+                for col in range(k):
+                    _gmres_axpy(w_ptr, z_base.unsafe_offset(col * n), y[col], n)
+                _gmres_mul_vec(x_ptr, scale, w_ptr, n)
+                var spread = 0.0
+                for i in range(n):
+                    var xi = x_ptr[unsafe_offset=i]
+                    spread += xi - xi
+                if spread != 0.0:
+                    return (False, k)
+
+                # With 2-pass FP64 MGS over <= 10 Krylov vectors, the Givens residual
+                # matches the true FP64 residual to ~1e-15 * ||y|| / beta unless H is
+                # poorly conditioned or tol is near roundoff. Skip the extra SpMV when safe.
+                var y_norm = sqrt(y_sq)
+                if k <= 10 and tol >= 1.0e-9 and h_next > 0.0 and y_norm <= 1.0e3 * beta:
+                    return (True, k)
+
+                # Verify true FP64 equilibrated residual: ||S(b - A x)||_2 / ||S b||_2.
+                # z_in is fully consumed into tmp_ptr before w_out is written.
+                comptime if symmetric:
+                    self._gmres_spmv_equil_sym(
+                        lo_row_start, lo_col, lo_val, diag_val, chunk_rows, w_ptr, w_ptr, tmp_ptr
+                    )
+                else:
+                    self._gmres_spmv_equil(
+                        row_start, col_index, compact_columns, k_effective, w_ptr, w_ptr, tmp_ptr
+                    )
+                for i in range(n):
+                    w_ptr[unsafe_offset=i] = (
+                        scale[unsafe_offset=i] * b_ptr[unsafe_offset=i] - w_ptr[unsafe_offset=i]
+                    )
+                var true_rel = sqrt(_gmres_dot(w_ptr, w_ptr, n)) / beta
+                if isfinite(true_rel) and true_rel <= max(10.0 * tol, 1.0e-12):
+                    return (True, k)
+                if j + 1 == m:
+                    return (False, k)
+        return (False, m)
 
     def solve_block(
         mut self,

@@ -29,8 +29,7 @@ rebar bank's `_steel02_trial` and `_elastic_trial` in step with this file.
 """
 
 from std.collections import Array
-from std.ffi import external_call
-from std.math import atan2, exp, sqrt
+from std.math import exp, sqrt
 from std.sys import size_of
 from std.sys.intrinsics import prefetch
 
@@ -61,17 +60,6 @@ def _abs_keep_sign(x: _F) -> _F:
 
 
 @always_inline
-def _sincos(theta: _F, mut s: _F, mut c: _F):
-    # The scalar ConcreteS update compiles to one glibc `sincos` per point.
-    comptime for lane in range(_W):
-        var sine = Float64(0.0)
-        var cosine = Float64(0.0)
-        external_call["sincos", NoneType](theta[lane], Pointer(to=sine), Pointer(to=cosine))
-        s[lane] = sine
-        c[lane] = cosine
-
-
-@always_inline
 def _concrete_s_trial(
     x: _F,
     y: _F,
@@ -94,8 +82,9 @@ def _concrete_s_trial(
     mut effective: Array[_F, 3],
     mut crack_t: _F,
     mut stress: Array[_F, 3],
-):
-    """`concrete_s_set_trial_strain` in eight lanes; `tangent` enters as the initial tangent."""
+) -> Bool:
+    """`concrete_s_set_trial_strain` in eight lanes; `tangent` enters as the initial tangent.
+    Returns True if any lane entered compressive plasticity."""
     var dx = x - strain_c0
     var dy = y - strain_c1
     var dxy = xy - strain_c2
@@ -111,6 +100,7 @@ def _concrete_s_trial(
     var radius = sqrt(diff * diff + tau * tau)
     var major = mean + radius
     var minor = mean - radius
+    var any_plastic = False
 
     var inside = major.le(ft) & minor.le(ft)
     if any(inside):
@@ -118,6 +108,7 @@ def _concrete_s_trial(
         var yield_value = equivalent - fc
         var plastic = inside & yield_value.gt(0.0)
         if any(plastic):
+            any_plastic = True
             var inverse_equivalent = 1.0 / equivalent
             var flow_x = (sx - 0.5 * sy) * inverse_equivalent
             var flow_y = (sy - 0.5 * sx) * inverse_equivalent
@@ -147,12 +138,14 @@ def _concrete_s_trial(
             var plastic_diff = 0.5 * (sx - sy)
             var plastic_radius = sqrt(plastic_diff * plastic_diff + tau * tau)
             diff = plastic.select(plastic_diff, diff)
+            radius = plastic.select(plastic_radius, radius)
             major = plastic.select(plastic_mean + plastic_radius, major)
             minor = plastic.select(plastic_mean - plastic_radius, minor)
 
-    var theta = atan2(tau, diff)
-    major = (minor.gt(0.0) & major.lt(-fc)).select(-fc, major)
-    minor = (major.gt(0.0) & minor.lt(-fc)).select(-fc, minor)
+    var clamp_major = minor.gt(0.0) & major.lt(-fc)
+    major = clamp_major.select(-fc, major)
+    var clamp_minor = major.gt(0.0) & minor.lt(-fc)
+    minor = clamp_minor.select(-fc, minor)
 
     # A point that exceeds neither surface keeps its previous trial crack strain.
     var tensile_limit = ft + Ep * crack_c
@@ -166,31 +159,41 @@ def _concrete_s_trial(
     minor = minor_cracks.select(ft + Ep * minor_crack, minor)
     crack_t = (minor_cracks & crack_t.lt(minor_crack)).select(minor_crack, crack_t)
 
-    var s = _F(0.0)
-    var c = _F(0.0)
-    _sincos(theta, s, c)
-    var principal_mean = 0.5 * (major + minor)
-    var principal_radius = 0.5 * abs(major - minor)
-    var normal = principal_radius * c
-    effective[0] = principal_mean + normal
-    effective[1] = principal_mean - normal
-    effective[2] = principal_radius * s
-    stress[0] = effective[0]
-    stress[1] = effective[1]
-    stress[2] = effective[2]
-
+    var modified = clamp_major | clamp_minor | major_cracks | minor_cracks
     var damage_exponent = beta * crack_t
     var damaged = (major.gt(0.0) | minor.gt(0.0)) & damage_exponent.ne(0.0)
-    if any(damaged):
-        var damage = exp(damage_exponent)
-        var damaged_major = (damaged & major.gt(0.0)).select(major * damage, major)
-        var damaged_minor = (damaged & minor.gt(0.0)).select(minor * damage, minor)
-        var damaged_mean = 0.5 * (damaged_major + damaged_minor)
-        var damaged_radius = 0.5 * abs(damaged_major - damaged_minor)
-        var damaged_normal = damaged_radius * c
-        stress[0] = damaged.select(damaged_mean + damaged_normal, stress[0])
-        stress[1] = damaged.select(damaged_mean - damaged_normal, stress[1])
-        stress[2] = damaged.select(damaged_radius * s, stress[2])
+    effective[0] = sx
+    effective[1] = sy
+    effective[2] = tau
+    stress[0] = sx
+    stress[1] = sy
+    stress[2] = tau
+    if any(modified | damaged):
+        var pos_r = radius.gt(0.0)
+        var inv_r = pos_r.select(1.0 / radius, _F(0.0))
+        var c = pos_r.select(diff * inv_r, _F(1.0))
+        var s = pos_r.select(tau * inv_r, _F(0.0))
+        if any(modified):
+            var principal_mean = 0.5 * (major + minor)
+            var principal_radius = 0.5 * abs(major - minor)
+            var normal = principal_radius * c
+            effective[0] = modified.select(principal_mean + normal, effective[0])
+            effective[1] = modified.select(principal_mean - normal, effective[1])
+            effective[2] = modified.select(principal_radius * s, effective[2])
+            stress[0] = effective[0]
+            stress[1] = effective[1]
+            stress[2] = effective[2]
+        if any(damaged):
+            var damage = exp(damage_exponent)
+            var damaged_major = (damaged & major.gt(0.0)).select(major * damage, major)
+            var damaged_minor = (damaged & minor.gt(0.0)).select(minor * damage, minor)
+            var damaged_mean = 0.5 * (damaged_major + damaged_minor)
+            var damaged_radius = 0.5 * abs(damaged_major - damaged_minor)
+            var damaged_normal = damaged_radius * c
+            stress[0] = damaged.select(damaged_mean + damaged_normal, stress[0])
+            stress[1] = damaged.select(damaged_mean - damaged_normal, stress[1])
+            stress[2] = damaged.select(damaged_radius * s, stress[2])
+    return any_plastic
 
 
 @always_inline
@@ -204,7 +207,7 @@ def _evaluate_concrete[
     first_slot: Int,
     slots: Int,
     results: MutPointer[Float64, _],
-):
+) -> Bool:
     """Update the ConcreteS states of layers `first_slot` to `first_slot + slots - 1`.
 
     Lane `i` holds layer `first_slot + i // points` at Gauss point `i % points`,
@@ -231,6 +234,7 @@ def _evaluate_concrete[
     var base = 0
     var gp = 0
     var slot = first_slot
+    var any_plastic = False
     while base < lanes:
         var active = min(_W, lanes - base)
         var indices = _I(0)
@@ -324,7 +328,7 @@ def _evaluate_concrete[
         var effective = Array[_F, 3](fill=_F(0.0))
         var stress = Array[_F, 3](fill=_F(0.0))
         var crack_t = _F(0.0)
-        _concrete_s_trial(
+        if _concrete_s_trial(
             x,
             y,
             xy,
@@ -346,7 +350,8 @@ def _evaluate_concrete[
             effective,
             crack_t,
             stress,
-        )
+        ):
+            any_plastic = True
 
         comptime for lane in range(_W):
             if lane < active:
@@ -381,6 +386,7 @@ def _evaluate_concrete[
         if gp == points:
             gp = 0
             slot += 1
+    return any_plastic
 
 
 @always_inline
@@ -881,6 +887,7 @@ def layered_shell_set_trial_batch[
     stresses: MutPointer[Float64, _],
     ds: MutPointer[Float64, _],
     bank: ShellConcreteStates = ShellConcreteStates.dangling(),
+    plastic_flag: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None,
 ):
     """`layered_shell_set_trial_from_offset` for all `points` Gauss points of an element.
 
@@ -926,9 +933,11 @@ def layered_shell_set_trial_batch[
         var first = 0
         while first < concrete_count:
             var slots = min(layers_per_chunk, concrete_count - first)
-            _evaluate_concrete[tangent, points, banked](
+            if _evaluate_concrete[tangent, points, banked](
                 sec_def, concrete_states, bank, strains, first, slots, output
-            )
+            ):
+                if plastic_flag:
+                    plastic_flag.value()[] = 1
             _sum_concrete[tangent, points](sec_def, output, first, slots, stresses, ds)
             first += slots
 

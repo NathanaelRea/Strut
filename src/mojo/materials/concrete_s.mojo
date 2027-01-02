@@ -1,4 +1,4 @@
-from std.math import atan2, cos, exp, sin, sqrt
+from std.math import exp, sqrt
 from std.utils import StaticTuple
 
 
@@ -133,11 +133,13 @@ def concrete_s_set_trial_strain(
             major = mean + radius
             minor = mean - radius
 
-    var theta = atan2(tau, diff)
+    var modified = False
     if minor > 0.0 and major < -material.fc:
         major = -material.fc
+        modified = True
     if major > 0.0 and minor < -material.fc:
         minor = -material.fc
+        modified = True
 
     # OpenSees keeps the previous trial crack strain when neither surface is
     # exceeded. Its revertToLastCommit() is a no-op, including on retries.
@@ -146,23 +148,36 @@ def concrete_s_set_trial_strain(
     if yield_value > 0.0:
         state.crack_strain_t = state.crack_strain_c + yield_value * material.inverse_modulus
         major = material.ft + material.Ep * state.crack_strain_t
+        modified = True
     yield_value = minor - tensile_limit
     if yield_value > 0.0:
         var crack_strain = state.crack_strain_c + yield_value * material.inverse_modulus
         minor = material.ft + material.Ep * crack_strain
         if state.crack_strain_t < crack_strain:
             state.crack_strain_t = crack_strain
+        modified = True
 
-    var c = cos(theta)
-    var s = sin(theta)
-    state.effective_stress_t = _principal_to_global(major, minor, c, s)
-    stress = state.effective_stress_t
-    if major > 0.0 or minor > 0.0:
-        var damage_exponent = material.beta * state.crack_strain_t
-        if damage_exponent != 0.0:
+    var damage_exponent = material.beta * state.crack_strain_t
+    var damaged = (major > 0.0 or minor > 0.0) and damage_exponent != 0.0
+    state.effective_stress_t[0] = sx
+    state.effective_stress_t[1] = sy
+    state.effective_stress_t[2] = tau
+    if modified or damaged:
+        var c = 1.0
+        var s = 0.0
+        if radius > 0.0:
+            var inv_r = 1.0 / radius
+            c = diff * inv_r
+            s = tau * inv_r
+        if modified:
+            state.effective_stress_t = _principal_to_global(major, minor, c, s)
+        stress = state.effective_stress_t
+        if damaged:
             var damage = exp(damage_exponent)
             if major > 0.0:
                 major *= damage
             if minor > 0.0:
                 minor *= damage
             stress = _principal_to_global(major, minor, c, s)
+    else:
+        stress = state.effective_stress_t

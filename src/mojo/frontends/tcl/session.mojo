@@ -183,6 +183,7 @@ struct _TclSessionScript:
         compute_only: Bool,
         var scratch: String,
         backend: String,
+        track_energy: Bool = True,
     ):
         self.output = output^
         self.scratch = scratch^
@@ -202,6 +203,7 @@ struct _TclSessionScript:
             compute_only,
             scoped_patterns=True,
             backend=backend,
+            track_energy=track_energy,
         )
         self.domain_replay = replay_mode == "domains"
         self.next_recorder_output = 0
@@ -1187,6 +1189,21 @@ def run_tcl_session_script(
         _ = external_call["nftw", Int32](directory.ptr(), remove_file, Int32(16), Int32(9))
 
 
+def _script_may_query_energy(path: String) -> Bool:
+    """Return False only when a standalone Tcl file cannot possibly request fiber/beam energy."""
+    try:
+        var text = Path(path).read_text().lower()
+        return (
+            "energy" in text
+            or "eleresponse" in text
+            or "eval" in text
+            or "source" in text
+            or "uplevel" in text
+        )
+    except:
+        return True
+
+
 def _run_tcl_session_script(
     input_path: String,
     output_path: String,
@@ -1196,6 +1213,7 @@ def _run_tcl_session_script(
     backend: String,
 ) raises -> Int:
     var script = realpath(input_path)
+    var track_energy = _script_may_query_energy(script)
     var state = _TclSessionScript(
         CaseSourceInfo(script.copy(), dirname(script)),
         output_path.copy(),
@@ -1203,6 +1221,7 @@ def _run_tcl_session_script(
         compute_only,
         scratch.copy(),
         backend,
+        track_energy,
     )
     var interp = create_interpreter()
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))

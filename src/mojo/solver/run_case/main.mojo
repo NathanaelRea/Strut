@@ -364,8 +364,8 @@ def run_case_input(
         )
         state.domain.assembly.gpu_fibers.pending = supported and getenv("STRUT_GPU_STEEL") != "0"
 
-    var track_beam_energy = session
-    var track_fiber_energy = session
+    var track_beam_energy = session and step_result.track_energy
+    var track_fiber_energy = session and step_result.track_energy
     for recorder in recorders:
         track_beam_energy = (
             track_beam_energy or recorder.local_element_response == "beamLocal energy"

@@ -554,6 +554,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_nnz: Int
     var pattern_slot_map: List[Int]
     var pattern_transpose: List[Int]
+    var symmetric_tangents: Bool
+    var pattern_symmetry_verified: Bool
     var sparse_lu: List[_SparseLU]
     # Unpivoted BandGeneral factors in the layout of `band_general_values`.
     var band_general_factors: List[Float64]
@@ -645,6 +647,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.pattern_nnz = -1
         self.pattern_slot_map = []
         self.pattern_transpose = []
+        self.symmetric_tangents = False
+        self.pattern_symmetry_verified = False
         self.sparse_lu = []
         self.band_general_factors = []
         self.reuse = _FactorReuse()
@@ -745,6 +749,7 @@ def _reset_sparse_factors(mut backend: LinearSolverBackend):
     backend.sparse_ldlt_active = False
     backend.sparse_lu.clear()
     backend.reuse.reset()
+    backend.pattern_symmetry_verified = False
 
 
 def _ensure_square_storage(mut mat: List[List[Float64]], n: Int):
@@ -1049,6 +1054,7 @@ def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, hal
     if len(backend.band_general_values) != size:
         resize_huge(backend.band_general_values, size, 0.0)
         backend.reuse.reset()
+        backend.pattern_symmetry_verified = False
     if len(backend.band_general_factors) != size:
         resize_huge(backend.band_general_factors, size, 0.0)
     var pivot_size = n * _band_lu_layout(n, half_bw).width
@@ -1066,6 +1072,7 @@ def _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw
     if len(backend.band_spd_values) != size:
         resize_huge(backend.band_spd_values, size, 0.0)
         backend.reuse.reset()
+        backend.pattern_symmetry_verified = False
 
 
 def _band_general_slot(half_bw: Int, row: Int, col: Int) -> Int:
@@ -1176,6 +1183,7 @@ def _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float
     _prepare_profile_back_substitution(backend)
     backend.profile_symbolic_ready = True
     backend.reuse.reset()
+    backend.pattern_symmetry_verified = False
 
 
 def _dense_matches_profile_pattern(
@@ -2694,6 +2702,7 @@ def initialize_symbolic_from_element_free_map(
     if len(elem_free_pool) != elem_free_offsets[len(elem_free_offsets) - 1]:
         abort("linear solver backend invalid elem_free_pool size")
     backend.reuse.reset()
+    backend.pattern_symmetry_verified = False
 
     if backend.system_tag == AnalysisSystemTag.BandGeneral:
         backend.band_general_half_bandwidth = max(
@@ -2777,6 +2786,7 @@ def initialize_structure(
     backend.system_tag = analysis.system_tag
     # Diagonal inverts in place, and GPU factors are not kept on the host.
     backend.reuse.reset()
+    backend.pattern_symmetry_verified = False
     backend.reuse.enabled = (
         backend.system_tag != AnalysisSystemTag.Diagonal and not analysis.gpu_requested
     )
@@ -4295,6 +4305,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.initialized = False
     backend.factorized = False
     backend.reuse.reset()
+    backend.pattern_symmetry_verified = False
     backend.reuse.enabled = False
     backend.reuse.values.clear()
     backend.diagonal.clear()
@@ -4413,6 +4424,7 @@ struct _SparseStageCache(Movable):
     def save(mut self, mut backend: LinearSolverBackend, mut pattern: SparsePattern):
         # The backend gives its symbolic structure and factors to the cache.
         backend.reuse.reset()
+        backend.pattern_symmetry_verified = False
         self.threads = solver_thread_count()
         self.gpu = backend.gpu_required
         swap(self.pattern, pattern)
@@ -4483,6 +4495,7 @@ def initialize_symbolic_from_pattern(
         abort("linear solver backend pattern size mismatch")
     # The same pattern values can load into a different layout now.
     backend.reuse.reset()
+    backend.pattern_symmetry_verified = False
     if stage_cache.pointer:
         var cache = stage_cache.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()
         if not _can_reuse_sparse_stage(backend, pattern):
@@ -4630,6 +4643,24 @@ def _load_sparse_symmetric_pattern(
     var src = unsafe_untrack(values.unsafe_ptr())
     var dst = unsafe_untrack(backend.sparse_values.unsafe_ptr())
     var workers = bulk_workers(len(values))
+    if (
+        backend.symmetric_tangents
+        and backend.pattern_symmetry_verified
+        and getenv("STRUT_SYMMETRIC_LOAD") != "0"
+    ):
+
+        def load_sym(worker: Int) {imm}:
+            for i in range(bulk_begin(n, worker, workers), bulk_begin(n, worker + 1, workers)):
+                var diag = diag_slot[unsafe_offset=i]
+                var end = row_start[unsafe_offset=i + 1]
+                var out_slot = csc_start[unsafe_offset=i]
+                for s in range(diag, end):
+                    dst[unsafe_offset=out_slot] = 0.0 + scale * src[unsafe_offset=s]
+                    out_slot += 1
+
+        strut_parallelize(load_sym, workers)
+        backend.factorized = False
+        return
     var first_bad = List[Int](length=workers, fill=-1)
     var bad_out = unsafe_untrack(first_bad.unsafe_ptr())
 
@@ -4670,6 +4701,7 @@ def _load_sparse_symmetric_pattern(
                     values[pattern.diag_slot[col]],
                 )
             )
+    backend.pattern_symmetry_verified = True
     backend.factorized = False
 
 
@@ -4747,6 +4779,25 @@ def _load_sparse_symmetric_pattern_formed[
     var source = unsafe_untrack(effective_source.unsafe_ptr())
     var dst = unsafe_untrack(backend.sparse_values.unsafe_ptr())
     var workers = bulk_workers(pattern.nnz())
+    if (
+        backend.symmetric_tangents
+        and backend.pattern_symmetry_verified
+        and getenv("STRUT_SYMMETRIC_LOAD") != "0"
+    ):
+
+        def load_sym(worker: Int) {imm}:
+            for i in range(bulk_begin(n, worker, workers), bulk_begin(n, worker + 1, workers)):
+                var start = csc_start[unsafe_offset=i]
+                var end = csc_start[unsafe_offset=i + 1]
+                var diag = diag_slot[unsafe_offset=i]
+                for out_slot in range(start, end):
+                    var s = diag + out_slot - start
+                    var packed = source[unsafe_offset=out_slot]
+                    dst[unsafe_offset=out_slot] = 0.0 + form(s, (packed & _UPPER_MASS) != 0)
+
+        strut_parallelize(load_sym, workers)
+        backend.factorized = False
+        return
     var first_bad = List[Int](length=workers, fill=-1)
     var bad_out = unsafe_untrack(first_bad.unsafe_ptr())
 
@@ -4802,6 +4853,7 @@ def _load_sparse_symmetric_pattern_formed[
                     ),
                 )
             )
+    backend.pattern_symmetry_verified = True
     backend.factorized = False
 
 

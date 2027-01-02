@@ -1,8 +1,8 @@
 # Why Strut is fast
 
-On the [400-step MegaTall benchmark](../README.md#performance), Strut took 358.4 s on one CPU thread and 109.0 s on eight. That gives **3.29× from threading**. Strut produced byte-identical reaction, displacement and drift files at both thread counts.
+On the [400-step MegaTall benchmark](../README.md#performance), Strut took 138.9 s on one CPU thread (measured under desktop load) and 45.7 s on eight at `ac589854` (73.7 s on eight threads with exact direct FP64 via `STRUT_LDLT_FP32_REUSE=0`). That gives **3.04× from threading** on top of the adaptive solver (4.09× on exact direct FP64 at `c54e6fa0`, 331.5 → 81.0 s). Strut produces byte-identical reaction, displacement and drift files across CPU thread counts.
 
-Against OpenSees, the one-core speedup was **8.17×** and the eight-core speedup was **3.84×**. The [eight-core reference](research/megatall-benchmark.md#why-the-eight-core-advantage-is-smaller) also changes the executable, linear solver and equation numbering. These comparisons measure the time to finish the same job on the specified hardware.
+Against OpenSees, the one-core speedup is **21.1×** and the eight-core speedup is **9.2×** (`ac589854`, or **5.7×** with exact direct FP64). The [eight-core reference](research/megatall-benchmark.md#why-the-eight-core-advantage-is-smaller) also changes the executable, linear solver and equation numbering. These comparisons measure the time to finish the same job on the specified hardware.
 
 ## The cost of asking for one reaction
 
@@ -123,6 +123,10 @@ To solve for the correction, Strut permutes the residual, solves successively wi
 
 **Same values too.** Strut can reuse the factors themselves. A hash screens candidate matrices, then a bitwise comparison checks equality. In [one dynamic shell example](performance-log.md#2026-12-08--speed-up-prototypes-on-34dd11dd) this cut a single-thread run from 2.11 to 1.01 seconds. On MegaTall the same change made no measurable difference. All 40 factorizations remained in the published tower run.
 
+**Nearby tangent across steps (`Int16` stale-factor GMRES).** During nonlinear transient shaking on large symmetric sparse models, most elements remain close to their previous tangent from one Newton iteration to the next. Instead of refactoring the 31.5-billion-operation $LDL^T$ matrix on every iteration, Strut quantizes the completed factor to `Int16` (shrinking MegaTall's 333 MB factor to ~83 MB so it stays inside the 96 MB L3 cache) and uses it to precondition restarted GMRES in FP64 against the exact assembled tangent. The GMRES relative residual tolerance adapts automatically to the model's convergence test (`1e-7` at `NormDispIncr 0.05`, tightening to `1e-11` at `NormDispIncr 1e-7`), and Strut refactors immediately whenever Krylov iterations exceed budget or Newton enters a retry. Over 400 earthquake steps on MegaTall, this reuses 644 of 645 solves (and 1,822 of 1,845 over 1,000 steps) while matching OpenSees UmfPack within 0.13 ppm over 20 s and staying byte-identical across CPU thread counts. Exact direct FP64 factorization remains available via `STRUT_LDLT_FP32_REUSE=0`.
+
+**Unchanged shell stiffness.** Layered shells compare their four Gauss points' section tangents bit-for-bit against the previous assembly; elements whose tangents are unchanged skip $24 \times 24$ stiffness integration and scatter directly from cached local matrices.
+
 ## Different schedules, identical CPU factors
 
 In the tree above, E, A and F can finish in any order. Panel `[B C]` waits for all three. As branches merge, fewer panels are ready at once. To keep workers busy near the root, Strut also splits a large panel into [disjoint blocks of rows](../src/mojo/solver/sparse_ldlt.mojo#L3124).
@@ -145,7 +149,7 @@ In an [eight-worker CPU experiment](../benchmark/README.md#large-models), numeri
 | Factorization only | 7.155 s |
 | Factorization and Steel02 | 6.245 s |
 
-In that experiment the bigger gain came from moving the steel calculations. In the [400-step benchmark](research/megatall-benchmark.md#the-400-step-benchmark), Hybrid used eight CPU workers plus a Radeon RX 9070 XT. The run took 99.77 s including input and output, 8.5% less than the eight-thread CPU run. Calibration and the warmup ran before timing.
+In that experiment the bigger gain came from moving the steel calculations. In the earlier [400-step benchmark](research/megatall-benchmark.md#the-400-step-benchmark) (`cb49b400`), Hybrid used eight CPU workers plus a Radeon RX 9070 XT and took 99.77 s including input and output, 8.5% less than the eight-thread CPU run (108.98 s). Subsequent CPU work closed that gap (`81.10 s` Hybrid vs `81.01 s` exact CPU at `c54e6fa0`, and `45.73 s` on eight CPU threads with adaptive `Int16` stale-factor GMRES at `ac589854`, which currently runs on the CPU path only). Calibration and the warmup ran before timing.
 
 ## Other models and accuracy
 

@@ -149,6 +149,7 @@ struct OpenSeesSession:
     var settings_changed: Bool
     var live: Bool
     var compute_only: Bool
+    var track_energy: Bool
     var database_path: String
     var database_tags: FileDatabaseTags
     var database_registered: Bool
@@ -181,6 +182,7 @@ struct OpenSeesSession:
         compute_only: Bool = False,
         scoped_patterns: Bool = False,
         backend: String = "",
+        track_energy: Bool = True,
     ):
         self.builder = CaseBuilder()
         self.database_path = ""
@@ -240,6 +242,7 @@ struct OpenSeesSession:
         self.settings_changed = True
         self.live = live
         self.compute_only = compute_only
+        self.track_energy = track_energy
         self.elements = {}
         self.reactions = {}
         self.committed_node_edits = {}
@@ -836,7 +839,9 @@ struct OpenSeesSession:
             and len(input.equation_constraints) == 0
             and len(input.analysis.supplemental.support_motions) == 0
         )
-        self.solver.open(input^, self.source, self.output.copy(), backend^)
+        self.solver.open(
+            input^, self.source, self.output.copy(), backend^, track_energy=self.track_energy
+        )
         self.opened = True
         self.apply_sfi_mvlem_initialization()
         if len(self.preanalysis_recording.times):

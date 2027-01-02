@@ -402,7 +402,7 @@ def assemble_global_stiffness_and_internal_soa(
         var offset = elem_uniaxial_offsets[e]
         var state_index = elem_uniaxial_state_ids[offset]
         var def_index = uniaxial_state_defs[state_index]
-        var mat_def = uniaxial_defs[def_index]
+        ref mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
         var A = elem_area[e]
         var dof_offset = elem_dof_offsets[e]
@@ -1351,7 +1351,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         var offset = elem_uniaxial_offsets[e]
         var state_index = elem_uniaxial_state_ids[offset]
         var def_index = uniaxial_state_defs[state_index]
-        var mat_def = uniaxial_defs[def_index]
+        ref mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
         var dof_offset = elem_dof_offsets[e]
         var free_offset = elem_free_offsets[e]
@@ -2364,7 +2364,7 @@ def _assemble_global_stiffness_and_internal_filtered[
             var offset = elem_uniaxial_offsets[e]
             var state_index = elem_uniaxial_state_ids[offset]
             var def_index = uniaxial_state_defs[state_index]
-            var mat_def = uniaxial_defs[def_index]
+            ref mat_def = uniaxial_defs[def_index]
             ref state = uniaxial_states[state_index]
             var A = elem.area
 

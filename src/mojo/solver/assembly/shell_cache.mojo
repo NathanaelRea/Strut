@@ -169,6 +169,12 @@ struct ShellAssemblyCache(Movable):
     var has_massive_wall: Bool
     var has_damped_asd_t3: Bool
     var has_nonlinear_asd_drilling: Bool
+    var concrete_s_yielded_in_sweep: Bool
+    # Per-shell section tangent cache + element matrix cache so unchanged shells
+    # skip 24x24 B^T D B integration with bit-identical results.
+    var cached_shell_tangents: List[UInt64]
+    var cached_shell_matrices: List[Float64]
+    var cached_shell_valid: List[UInt8]
 
     def __init__(out self):
         self.gpu_shells = ShellPlan()
@@ -197,6 +203,19 @@ struct ShellAssemblyCache(Movable):
         self.has_massive_wall = False
         self.has_damped_asd_t3 = False
         self.has_nonlinear_asd_drilling = False
+        self.concrete_s_yielded_in_sweep = False
+        self.cached_shell_tangents = []
+        self.cached_shell_matrices = []
+        self.cached_shell_valid = []
+
+    def ensure_cached_shell_matrices(mut self):
+        var count = len(self.entries)
+        if len(self.cached_shell_valid) == count:
+            return
+        resize_huge(self.cached_shell_tangents, count * 256, UInt64(0))
+        resize_huge(self.cached_shell_matrices, count * SHELL4_MATRIX_SIZE, 0.0)
+        self.cached_shell_valid.clear()
+        self.cached_shell_valid.resize(count, UInt8(0))
 
     def capture_asd_q4_committed_rayleigh(
         mut self,

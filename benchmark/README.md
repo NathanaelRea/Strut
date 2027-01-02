@@ -436,7 +436,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut Hybrid (8 cores + GPU, experimental) | Hybrid took 99.77 s versus 108.98 s on eight CPU threads. | One run with 10 gravity and 400 earthquake steps, including startup and three grouped recorders. Calibration and warmup ran before timing. [MegaTall results](#large-models) |
+| MegaTall with Strut Hybrid (8 cores + GPU, experimental) | At `cb49b400`, Hybrid took 99.77 s vs 108.98 s on eight CPU threads; at `c54e6fa0`, 81.10 s vs 81.01 s exact CPU; at `ac589854`, default eight-core CPU (adaptive stale-factor GMRES) dropped to 45.73 s. | One run with 10 gravity and 400 earthquake steps, including startup and three grouped recorders. Calibration and warmup ran before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
