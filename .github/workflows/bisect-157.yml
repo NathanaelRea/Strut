@@ -1,4 +1,4 @@
-name: Isolate PR 151 on Xeon 8573C
+name: Validate Newmark residual across CPUs
 
 on:
   push:
@@ -9,7 +9,11 @@ permissions:
   actions: read
 
 jobs:
-  bisect:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [original, general-1, general-2]
     runs-on: ubuntu-latest
     timeout-minutes: 165
     env:
@@ -19,6 +23,7 @@ jobs:
       OMP_NUM_THREADS: "1"
     steps:
       - name: Require Xeon Platinum 8573C
+        if: matrix.cpu == 'original'
         run: |
           lscpu | tee -a "$GITHUB_STEP_SUMMARY"
           grep -Eim1 '^model name[[:space:]]*:\s*Intel\(R\) Xeon\(R\) Platinum 8573C([[:space:]]|$)' /proc/cpuinfo
@@ -34,16 +39,10 @@ jobs:
           run-id: 51954196375
           github-token: ${{ github.token }}
           path: history
-      - uses: actions/download-artifact@v8
-        with:
-          name: intel-isolation-157
-          run-id: 53227806136
-          github-token: ${{ github.token }}
-          path: previous
-      - name: Isolate predictor scratch storage and residual inlining
+      - name: Compare all 116 historical scenarios
         run: bash .github/scripts/benchmark/bisect_157.sh
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('results/**') != ''
         with:
-          name: predictor-isolation-157
+          name: validation-${{ matrix.cpu }}
           path: results/
