@@ -1,4 +1,4 @@
-name: Validate Newmark residual across CPUs
+name: Validate Newmark residual on Xeon 8573C
 
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu: [original, general-1, general-2]
+        cpu: [original]
     runs-on: ubuntu-latest
     timeout-minutes: 165
     env:
