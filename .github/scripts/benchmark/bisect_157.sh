@@ -15,13 +15,19 @@ build() {
     local ref=$1 name=$2
     local tree="$RUNNER_TEMP/source-$name"
     git worktree add --detach "$tree" "$ref"
-    if [[ $name == fields-only ]]; then
-        # Add just the two new members and their initializers from f014825e.
-        local file=src/mojo/solver/run_case/analysis/transient_sparse.mojo
-        sed -i '/^    var mass_entry_rayleigh:/a\    var compact_columns: List[UInt32]\n    var effective_source: List[UInt32]
-          /^        self.mass_entry_rayleigh = \[\]/a\        self.compact_columns = []\n        self.effective_source = []' "$tree/$file"
-        git -C "$tree" diff > results/fields-only.patch
+    local assembly=src/mojo/solver/assembly
+    if [[ $name == truss || $name == both ]]; then
+        git -C "$tree" restore --source=e317327f "$assembly/context.mojo"
     fi
+    if [[ $name == frame || $name == both ]]; then
+        git -C "$tree" restore --source=e317327f "$assembly/frame3d_scratch.mojo"
+    fi
+    if [[ $name == separate-residual ]]; then
+        sed -i '/^def _newmark_residual_paired_rows(/i @inline(.never)' \
+            "$tree/src/mojo/solver/run_case/analysis/transient_linear.mojo"
+    fi
+    git -C "$tree" diff > "results/$name.patch"
+    test -s "results/$name.patch"
     (cd "$tree" && uv run --locked python scripts/build_mojo_solver.py)
     cp "$tree/build/strut/strut" "results/$name"
     git worktree remove --force "$tree"
@@ -36,17 +42,19 @@ compare() {
     echo "- $base to $candidate $(tail -1 "$out.log")" >> "$GITHUB_STEP_SUMMARY"
 }
 
-# The first and last commits only change documentation and research data.
-base=fc4f90b8
-build "$base" "$base"
-previous=$base
-for ref in 20bd40be abb55634 f014825e e317327f; do
-    build "$ref" "$ref"
-    compare "$previous" "$ref"
-    if [[ $previous != "$base" ]]; then compare "$base" "$ref"; fi
-    previous=$ref
+# Reuse the exact binaries from the previous 8573C isolation run.
+base=f014825e
+head=e317327f
+echo "e8578fb5020ada7046ca15e23e0fa07ec3706e8a22649a99586320b6d7291fcf  previous/$base" | sha256sum -c -
+echo "125ebf6abda065678e99e8de766d6787c61bb938416624fb4eaed74007f0cb7a  previous/$head" | sha256sum -c -
+install "previous/$base" "results/$base"
+install "previous/$head" "results/$head"
+compare "$base" "$head"
+for name in truss frame both; do
+    build "$base" "$name"
+    compare "$base" "$name"
+    compare "$name" "$head"
 done
-# Test whether the added sparse matrix fields alone change linear step times.
-build abb55634 fields-only
-compare abb55634 fields-only
-compare fields-only f014825e
+build "$head" separate-residual
+compare "$base" separate-residual
+compare "$head" separate-residual
