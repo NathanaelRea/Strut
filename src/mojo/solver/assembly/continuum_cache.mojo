@@ -484,6 +484,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
     var iga_trial: List[Float64]
     var multiplier_dofs: Int
     var preserve_material_trial: Bool
+    var brick_excitation: List[Float64]
     var integrate_elastic_brick_force: Bool
     var read_drucker_prager: Bool
 
@@ -502,6 +503,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         self.iga_trial = []
         self.multiplier_dofs = 0
         self.preserve_material_trial = False
+        self.brick_excitation = []
         self.integrate_elastic_brick_force = False
         self.read_drucker_prager = False
 
@@ -624,6 +626,7 @@ def _scatter_continuum[
 
 struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
+    var excitation_bricks: List[Int]
     var drucker_prager_bricks: List[Int]
     var rocking_entries: List[Int]
     var nonlinear: List[Int]
@@ -641,6 +644,7 @@ struct ContinuumAssemblyCache(Movable):
 
     def __init__(out self):
         self.material_dt = 0.0
+        self.excitation_bricks = []
         self.drucker_prager_bricks = []
         self.rocking_entries = []
         self.nonlinear = []
@@ -1446,6 +1450,8 @@ struct ContinuumAssemblyCache(Movable):
                 and not entry.element.initial_nd_offsets
             ):
                 self.drucker_prager_bricks.append(len(self.entries))
+            if elem.type == "stdBrick":
+                self.excitation_bricks.append(len(self.entries))
             entry.integrate_elastic_brick_force = (
                 elem.type == "stdBrick" and not entry.element.is_nonlinear()
             )
@@ -1879,6 +1885,36 @@ struct ContinuumAssemblyCache(Movable):
                 mass[d] += value
                 rayleigh[d] += value
 
+    def clear_brick_excitation(mut self):
+        for index in self.excitation_bricks:
+            self.entries[index].brick_excitation.clear()
+
+    def add_brick_excitation(
+        mut self,
+        direction: Int,
+        acceleration: Float64,
+        mut inertia: List[Float64],
+        influence: List[Float64] = [],
+    ):
+        # Brick::addInertiaLoadToUnbalance uses all eight nodes, including
+        # restrained columns, before the constraints transform the load.
+        for index in self.excitation_bricks:
+            ref entry = self.entries[index]
+            # Staged density updates can create the mass matrix after setup.
+            if not len(entry.element.mass):
+                continue
+            entry.brick_excitation.resize(24, 0.0)
+            for row in range(24):
+                var load = 0.0
+                # The three translation blocks are uncoupled.
+                if direction >= 0 and row % 3 != direction:
+                    continue
+                for col in range(row % 3, 24, 3):
+                    var a = acceleration if direction >= 0 else influence[entry.dofs[col]]
+                    load += entry.element.mass[row * 24 + col] * a
+                entry.brick_excitation[row] += load
+                inertia[entry.dofs[row]] -= load
+
     def add_consistent_mass(
         self,
         mut assembler: SparseAssembler,
@@ -1937,13 +1973,19 @@ struct ContinuumAssemblyCache(Movable):
             return entry.element.mefi.value().force()
         if entry.element.overlay:
             return entry.element.overlay.value().force(entry.element.dofs)
+        var force: List[Float64]
         if len(entry.composite_points) > 0 or entry.element.is_nonlinear():
-            return entry.element.trial_force.copy()
-        if entry.multiplier_dofs > 0:
+            force = entry.element.trial_force.copy()
+        elif entry.multiplier_dofs > 0:
             return entry.lagrange_force(entry.gather(u))
-        if entry.integrate_elastic_brick_force:
-            return entry.element.elastic_brick_resisting_force(entry.gather(u))
-        return entry.element.resisting_force(entry.gather(u))
+        elif entry.integrate_elastic_brick_force:
+            force = entry.element.elastic_brick_resisting_force(entry.gather(u))
+        else:
+            return entry.element.resisting_force(entry.gather(u))
+        # Only force output needs this term. The solve includes it in the load vector.
+        for i in range(len(entry.brick_excitation)):
+            force[i] += entry.brick_excitation[i]
+        return force^
 
     def add_modal_mass(
         self,

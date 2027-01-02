@@ -209,6 +209,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** transposes the transformation for the initial-stiffness matrix and uses the current-frame transformation for the residual and tangent.
 - **Tests:** `strut_parity_elem_shell_nldkgq_nonlinear` exercises cyclic loading followed by Newmark response with `betaKinit` damping.
 
+## PressureDependMultiYield can exit during a nearly tangent surface update
+
+- **Source** `material/nD/soil/PressureDependMultiYield.cpp:2366–2378` and `material/nD/soil/MultiYieldSurface.cpp:92–100`.
+- **Effect** A relative yield residual of 7.64e-15 exceeds the 20-epsilon cutoff. The surface motion quadratic then has a negative discriminant and calls `exit(-1)` before Tcl can retry the step. Both stock 3.8.0 builds exited on the first shaking step.
+- **Strut** Uses the same residual check and rejects complex roots. Floating-point differences can change which integration point reaches that branch.
+- **Case** The external `sand_column_14400.tcl` model with 20 yield surfaces and stage 1 after gravity. Stage 2 bypasses plastic surface updates and provides an elastic comparison only.
+
 ## PressureDependMultiYield02 has no zero-increment guard on load reversal
 
 - **Source:** `material/nD/soil/PressureDependMultiYield02.cpp:830–836` and `:2085–2097`.

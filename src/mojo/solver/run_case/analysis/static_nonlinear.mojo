@@ -17,7 +17,7 @@ from solver.run_case.joint2d_transform import (
     project_joint2d_arms,
     refresh_joint2d_scatter,
 )
-from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
+from solver.assembly.frame_mass import add_frame_mass_sparse
 from solver.assembly.shell_mass import add_shell_mass_sparse
 from solver.sparse_pattern import build_reduced_mass_values
 from solver.run_case.nonlinear_acceleration import (
@@ -408,7 +408,7 @@ def _static_displacement_control_residual(
             has_transformation_mpc,
             mpc_coeff_pool,
             active,
-            assembly_state.shell_cache.frame_masses,
+            assembly_state.shell_cache,
         )
         for i in range(free_count):
             residual_aug[i] = active[free[i]] - F_int[free[i]]
@@ -494,7 +494,7 @@ def run_static_nonlinear_load_control(
     ref runtime_metrics = profile.metrics
     domain.assembly.creep_enabled = analysis.creep_enabled
     shell_cache.start_material_time(analysis.start_time)
-    clear_frame_excitation(shell_cache.frame_masses)
+    shell_cache.clear_excitation()
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -2022,7 +2022,7 @@ def run_static_nonlinear_displacement_control(
     ref runtime_metrics = profile.metrics
     domain.assembly.creep_enabled = analysis.creep_enabled
     shell_cache.start_material_time(analysis.start_time)
-    clear_frame_excitation(shell_cache.frame_masses)
+    shell_cache.clear_excitation()
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -3072,7 +3072,7 @@ def run_static_nonlinear_displacement_control(
                                 has_transformation_mpc,
                                 mpc_coeff_pool,
                                 excitation_load,
-                                shell_cache.frame_masses,
+                                shell_cache,
                             )
                             for i in range(free_count):
                                 F_const_free[i] = excitation_load[free[i]]
@@ -3379,7 +3379,7 @@ def run_static_nonlinear_displacement_control(
                                             has_transformation_mpc,
                                             mpc_coeff_pool,
                                             excitation_load,
-                                            shell_cache.frame_masses,
+                                            shell_cache,
                                         )
                                         for i in range(free_count):
                                             aug_load_column_free[i] = (
@@ -4080,7 +4080,7 @@ def run_static_nonlinear_displacement_control(
                     has_transformation_mpc,
                     mpc_coeff_pool,
                     F_step,
-                    shell_cache.frame_masses,
+                    shell_cache,
                 )
             else:
                 loads.reference_nodal[False](final_load_scale, F_step)

@@ -1,6 +1,5 @@
 from solver.assembly.context import AssemblyScratch
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
-from solver.assembly.frame_mass import clear_frame_excitation
 from std.collections import List
 from elements import (
     ForceBeamColumn2dScratch,
@@ -73,7 +72,7 @@ def run_static_linear(
     ref mpc_coeff_pool = model.mpc_coeff_pool
     ref constrained = model.constrained
     ref runtime_metrics = profile.metrics
-    clear_frame_excitation(shell_cache.frame_masses)
+    shell_cache.clear_excitation()
     var free_count = len(free)
     var assembly_scratch = AssemblyScratch()
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()

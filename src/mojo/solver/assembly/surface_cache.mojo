@@ -10,7 +10,7 @@ from materials.uniaxial.core import UniMaterialState, asd_concrete_1d_update_fai
 from elements.quad_beam_embed_contact import QuadBeamEmbedContact, EmbedDofs, EmbedNodes, EmbedPoint
 from sections.shell_layered import LayeredShellSectionDef
 from solver.assembly.coupled_section_cache import CoupledSectionCache
-from solver.assembly.frame_mass import FrameMass
+from solver.assembly.frame_mass import FrameMass, clear_frame_excitation
 from materials.manzari_dafalias import ManzariState
 from elements.manzari_response import manzari_parameter, manzari_record, manzari_trial
 from materials.pm4sand import PM4SandState, PM4SandTensor, pm4sand_parameter
@@ -478,6 +478,7 @@ struct SurfaceAssemblyCache(Movable):
     var material_trial_time: Float64
     var coupled_sections: CoupledSectionCache
     var shell: ShellAssemblyCache
+    var excitation_reaction_correction: List[Float64]
     var frame_masses: List[FrameMass]
     var continuum: ContinuumAssemblyCache
     var sfi_wall_indices: List[Int]
@@ -541,6 +542,7 @@ struct SurfaceAssemblyCache(Movable):
         self.material_trial_time = 0.0
         self.coupled_sections = CoupledSectionCache()
         self.shell = ShellAssemblyCache()
+        self.excitation_reaction_correction = []
         self.frame_masses = []
         self.continuum = ContinuumAssemblyCache()
         self.sfi_wall_indices = []
@@ -602,6 +604,11 @@ struct SurfaceAssemblyCache(Movable):
         self.j2_committed_time = 0.0
         self.pimy_definitions = []
         self.pdmy_definitions = []
+
+    def clear_excitation(mut self):
+        clear_frame_excitation(self.frame_masses)
+        self.continuum.clear_brick_excitation()
+        self.excitation_reaction_correction.clear()
 
     def prepare_quads(
         mut self,
